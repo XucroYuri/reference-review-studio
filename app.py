@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 from functools import lru_cache
+from hashlib import sha256
 from io import BytesIO
 import json
 import mimetypes
@@ -40,8 +41,10 @@ ID = re.compile(r'[\w.:-]{1,180}', re.UNICODE)
 
 
 class Studio:
-    def __init__(self, project):
+    def __init__(self, project, recheck_rate=0.0, recheck_seed='recheck-v1'):
         self.project = project.resolve()
+        self.recheck_rate = max(0.0, min(1.0, float(recheck_rate)))
+        self.recheck_seed = str(recheck_seed)
         data = json.loads((self.project / 'project.json').read_text(encoding='utf-8'))
         self.title = data.get('title', '角色生成评审台')
         self.roots = [self.project] + [(self.project / p).resolve() for p in data.get('asset_roots', [])]
@@ -68,6 +71,9 @@ class Studio:
                 columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
                 if 'reviewer' not in columns:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN reviewer TEXT NOT NULL DEFAULT ''")
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(changes)')}
+            if 'recheck' not in columns:
+                conn.execute('ALTER TABLE changes ADD COLUMN recheck INTEGER NOT NULL DEFAULT 0')
 
     def connect(self):
         conn = sqlite3.connect(self.db, timeout=10)
@@ -113,6 +119,8 @@ class Studio:
         reviewer = payload.get('reviewer', '')
         if not isinstance(reviewer, str) or len(reviewer) > 40:
             raise ValueError('Reviewer must be at most 40 characters')
+        if payload.get('recheck') is not None and type(payload.get('recheck')) is not bool:
+            raise ValueError('Recheck must be a boolean')
         state = payload.get('state', 'rated' if score is not None else 'pending')
         if state not in {'rated', 'pending', 'not_applicable'} or (state == 'rated') != (score is not None):
             raise ValueError('Inconsistent rating state')
@@ -133,10 +141,11 @@ class Studio:
                      ON CONFLICT(item,dimension) DO UPDATE SET score=excluded.score,note=excluded.note,
                      state=excluded.state,reviewer=excluded.reviewer,updated=CURRENT_TIMESTAMP''',
                          (item, dim, score, note, state, reviewer))
-            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic,reviewer)
-                            VALUES(?,?,?,?,?,?,?,?,?,?)''',
+            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic,reviewer,recheck)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
                          (item, dim, score, note, state, *(tuple(previous) if previous else (None, None, None)),
-                          json.dumps(evidence, ensure_ascii=False), reviewer))
+                          json.dumps(evidence, ensure_ascii=False), reviewer,
+                          1 if payload.get('recheck') is True else 0))
 
     def undo(self, payload):
         """Revert one dimension to the value recorded before its latest change."""
@@ -169,12 +178,32 @@ class Studio:
                 conn.execute('''UPDATE ratings SET score=?,note=?,state=?,reviewer=?,updated=CURRENT_TIMESTAMP
                                 WHERE item=? AND dimension=?''', (restored['score'], restored['note'],
                                                                   restored['state'], reviewer, item, dim))
-            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic,reviewer)
-                            VALUES(?,?,?,?,?,?,?,?,?,?)''',
+            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic,reviewer,recheck)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
                          (item, dim, restored['score'], restored['note'], restored['state'],
                           current['score'], current['note'], current['state'],
-                          json.dumps(evidence, ensure_ascii=False), reviewer))
+                          json.dumps(evidence, ensure_ascii=False), reviewer, 0))
         return dict(item=item, dimension=dim, **restored)
+
+    def sampled_for_recheck(self, item_id):
+        if self.recheck_rate <= 0:
+            return False
+        slot = int(sha256(f'{self.recheck_seed}|{item_id}'.encode()).hexdigest()[:8], 16) % 10000
+        return slot < round(self.recheck_rate * 10000)
+
+    def recheck_pending(self):
+        decided = {item for item, rows in self.ratings().items()
+                   if (rows.get(LIKENESS) or {}).get('state') not in (None, 'pending')}
+        sampled = {item for item in self.items if self.sampled_for_recheck(item)}
+        if not decided or not sampled:
+            return set()
+        with closing(self.connect()) as conn:
+            checked = {row[0] for row in conn.execute('SELECT DISTINCT item FROM changes WHERE recheck=1')}
+        return (sampled & decided) - checked
+
+    def items_payload(self):
+        pending = self.recheck_pending()
+        return [dict(item, recheck=item['id'] in pending) for item in self.public_items()]
 
     def progress(self):
         ratings = self.ratings()
@@ -290,7 +319,7 @@ def handler(studio, albums=None):
             parts = unquote(urlsplit(self.path).path).strip('/').split('/')
             try:
                 if parts == ['api', 'project']:
-                    self.send_json(dict(title=studio.title, items=list(studio.public_items()), dimensions=DIMENSIONS,
+                    self.send_json(dict(title=studio.title, items=studio.items_payload(), dimensions=DIMENSIONS,
                                         body=sorted(BODY), scale=SCALE, ratings=studio.ratings(),
                                         auto=studio.automatic(), coverage=studio.coverage(),
                                         progress=studio.progress()))
@@ -388,8 +417,11 @@ def main():
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--album-root', action='append', default=[], help='Allowed library directory; repeat as needed')
     parser.add_argument('--album-model', help='Local SCRFD 10G ONNX checkpoint')
+    parser.add_argument('--recheck-rate', type=float, default=0.0,
+                        help='Deterministic share of judged items sampled for a blind re-check (0 disables)')
+    parser.add_argument('--recheck-seed', default='recheck-v1')
     args = parser.parse_args()
-    studio = Studio(args.project)
+    studio = Studio(args.project, recheck_rate=args.recheck_rate, recheck_seed=args.recheck_seed)
     server = ThreadingHTTPServer(('127.0.0.1', args.port), handler(studio, Albums(studio.project, args.album_root, args.album_model)))
     print(f'Open http://127.0.0.1:{server.server_port} · {len(studio.items)} items', flush=True)
     server.serve_forever()

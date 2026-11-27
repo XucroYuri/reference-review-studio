@@ -58,6 +58,32 @@ Use the separate overall judgment `像` (yes) or `不像` (no) for any sample. B
 
 Every write also carries the optional operator name from the desk's `评审人` field (empty means anonymous). `ratings` rows and `changes` rows store it, and the export exposes it, so a later agreement report can group by reviewer. The export stores the independent decision under `likeness`, its revisions under `likeness_changes`, and the AI evidence displayed when the decision was made. The summary highlights human/AI disagreements using an exploratory three-star face threshold. Review those cases against the notes and visual evidence before making a pipeline change.
 
+## Blind re-check for label stability
+
+Labels from one operator on one pass are not automatically stable. Start the desk with a deterministic re-check sample:
+
+```sh
+python app.py --project .local/review --recheck-rate 0.1 --recheck-seed v1
+```
+
+About one in ten judged items is flagged (`需复核` badge) exactly once: the sample is a hash of the seed and the item ID, so the same seed picks the same items and the same flags survive restarts. Only items that already have a likeness decision are flagged. Open the item, press `R` (or click `复核`), and the old stars, decision and notes are hidden; every write in that mode carries `recheck=1` in the change history. Saving a likeness decision completes the re-check and clears the badge.
+
+Then measure stability with the export:
+
+```sh
+curl -s http://127.0.0.1:8765/api/export -o feedback.json
+python tools/self_agreement.py feedback.json --out self-agreement.json
+```
+
+It reports paired re-check rows per dimension (exact and within-one agreement, mean drift, transition counts) and re-check flips for `像/不像`. Use it before trusting per-dimension stars:
+
+- exact agreement below ~80% on a dimension means the rubric wording or the evidence is ambiguous; fix the question before feeding those stars into design decisions.
+- a one-star drift with high within-one agreement is normal ordinal noise.
+- repeated `state` changes (e.g rated to 不适用) usually mean the crop or applicability hint is wrong.
+- likeness flips should be rare for a stable mental picture; if not, the overall judgment needs a clearer written criterion.
+
+Re-check data is also the cheapest calibration target to collect: each item costs one decision and yields one paired observation. Do not reuse the same seed for train/validation selection; re-check sampling is independent of the dataset builder's group split.
+
 ## Use human feedback to calibrate
 
 Run `tools/calibrate.py` on the export before changing any cutoff: it reports paired counts, exact/within-one agreement, error direction, quadratic weighted kappa and a per-score mapping table, and marks thin samples as insufficient. See [calibration](calibration.md).

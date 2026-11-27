@@ -44,6 +44,10 @@ The text report prints per dimension:
 
 Sample sizes that matter: per dimension, at least ~30 paired decisions spread over at least two batches before refitting cutoffs; per AI bin, 5–10 human ratings before reading a mapping row. A single session with one identity and one angle calibrates almost nothing.
 
+## Label stability comes first
+
+A re-check sample (see [blind re-check](evaluation.md#blind-re-check-for-label-stability)) measures whether the operator agrees with themself. Run `tools/self_agreement.py` on the export before interpreting AI kappa: unstable human labels cap any agreement the model can show.
+
 ## Rules
 
 - Do **not** auto-refit the ordinal bins from a calibration report. Change one contrast or one cutoff at a time and compare weighted kappa on new held-out batches.

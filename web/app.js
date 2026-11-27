@@ -5,7 +5,7 @@ const node = (tag, text, css) => {
   if (css) el.className = css;
   return el;
 };
-let project, active, items = [], refIndex = 0, cursorDim = 'face';
+let project, active, items = [], refIndex = 0, cursorDim = 'face', blind = false;
 const lastEdits = [];
 const autoAdvance = () => $('auto-advance').checked;
 const media = (item, slot) => `/media/${encodeURIComponent(item.id)}/${slot}`;
@@ -132,7 +132,7 @@ function save(item, dim, score, state, note) {
   if (active === item) { if (dim === 'likeness') paintLikeness(item); else paintRow(item, dim); }
   inflight += 1;
   status(`保存中 · ${inflight} 项待写入`);
-  const payload = {item: item.id, dimension: dim, score, note, state, reviewer: reviewerName(),
+  const payload = {item: item.id, dimension: dim, score, note, state, reviewer: reviewerName(), recheck: blindMode(item),
     seen_automatic: dim === 'likeness' ? (project.auto[item.id] || {}) : (project.auto[item.id]?.[dim] ?? null)};
   const run = enqueue(`${item.id}|${dim}`, () => persist(payload));
   run.then(() => {
@@ -140,7 +140,11 @@ function save(item, dim, score, state, note) {
     status(inflight ? `保存中 · ${inflight} 项待写入` : '已保存');
     lastEdits.push({item, dim});
     if (lastEdits.length > 40) lastEdits.shift();
-    if (dim === 'likeness' && $('likeness-filter').value) filter();
+    if (payload.recheck && dim === 'likeness') {
+      item.recheck = false;
+      blind = false;
+      filter();
+    } else if (dim === 'likeness' && $('likeness-filter').value) filter();
   }).catch(error => {
     inflight -= 1;
     setLocal(item, dim, previous);
@@ -150,10 +154,14 @@ function save(item, dim, score, state, note) {
   return run;
 }
 function humanLabel(dim, item) {
+  if (blindMode(item)) return '复核中 · 旧判断已隐藏';
   const human = localOf(item, dim);
   if (human?.state === 'not_applicable') return '人工 · 不适用';
   if (human?.state === 'rated') return `人工 · ${human.score}★ ${project.scale[human.score]}`;
   return '人工 · 待复核';
+}
+function blindMode(item) {
+  return blind && Boolean(item && item.recheck);
 }
 function dimensionRow(key, label, hint, item) {
   const row = node('div', undefined, 'dimension'); row.id = `dim-${key}`;
@@ -164,11 +172,14 @@ function dimensionRow(key, label, hint, item) {
   if (applicable === false) row.classList.add('not-applicable');
   const auto = project.auto[item.id]?.[key];
   const stars = node('div', undefined, 'stars');
+  const hide = blindMode(item);
   const note = node('textarea', undefined, 'notes');
-  note.placeholder = '证据或改分理由'; note.maxLength = 4000; note.value = localOf(item, key)?.note || '';
+  note.placeholder = hide ? '复核中：旧备注已隐藏，请独立判断' : '证据或改分理由';
+  note.maxLength = 4000; note.value = hide ? '' : (localOf(item, key)?.note || '');
   note.setAttribute('aria-label', `${label}备注`);
   for (let s=0;s<=5;s++) {
-    const b = button(`${s}★`, () => { cursorDim = key; save(item, key, s, 'rated', note.value); }, localOf(item, key)?.state === 'rated' && localOf(item, key).score === s);
+    const b = button(`${s}★`, () => { cursorDim = key; save(item, key, s, 'rated', note.value); },
+      !hide && localOf(item, key)?.state === 'rated' && localOf(item, key).score === s);
     b.dataset.score = s; b.title = project.scale[s]; b.setAttribute('aria-label', `${label} ${s} 星`); stars.append(b);
   }
   const summary = node('div', undefined, 'evidence');
@@ -180,7 +191,7 @@ function dimensionRow(key, label, hint, item) {
     if (auto.raw !== undefined) detail.append(node('p', `原始余弦 · ${JSON.stringify(auto.raw)}`));
     summary.append(detail);
   } else summary.textContent = applicable === false ? '参考范围不足 · 可记不适用' : 'AI 暂无可比证据';
-  row.append(stars, summary, node('div', humanLabel(key, item), 'selected'));
+  row.append(stars, summary, node('div', hide ? '复核中 · 旧判断已隐藏' : humanLabel(key, item), 'selected'));
   const actions = node('div', undefined, 'actions');
   if (Number.isInteger(auto?.score)) actions.append(button('采用 AI 分', () => { cursorDim = key; save(item, key, auto.score, 'rated', note.value); }));
   actions.append(button('不适用', () => { cursorDim = key; save(item, key, null, 'not_applicable', note.value); }),
@@ -196,12 +207,13 @@ function likenessText(judgment) {
 function renderLikeness(item) {
   const target = $('likeness'); target.replaceChildren();
   if (!item) return;
-  const judgment = localOf(item, 'likeness');
+  const hide = blindMode(item);
+  const judgment = hide ? null : localOf(item, 'likeness');
   const row = node('section', undefined, 'likeness-card'); row.id = 'dim-likeness';
   const title = node('h3', '整体看起来像这个角色吗？'); title.tabIndex = -1;
-  row.append(title, node('p', '按你对角色的印象判断，可单独保存。判断后自动跳下一张可用下面的开关控制。', 'hint'));
+  row.append(title, node('p', hide ? '复核中：原判断与备注已隐藏，请独立重判一次。' : '按你对角色的印象判断，可单独保存。判断后自动跳下一张可用下面的开关控制。', 'hint'));
   const note = node('textarea', undefined, 'notes'); note.placeholder = '理由或审美偏好（可选）';
-  note.maxLength = 4000; note.value = judgment?.note || ''; note.setAttribute('aria-label', '整体判断备注');
+  note.maxLength = 4000; note.value = hide ? '' : (judgment?.note || ''); note.setAttribute('aria-label', '整体判断备注');
   const controls = node('div', undefined, 'likeness-actions');
   for (const [label, score] of [['像', 1], ['不像', 0], ['待判断', null]]) {
     const pick = button(label, () => decideLikeness(item, score, note.value),
@@ -229,8 +241,12 @@ function reviewed(item) {
   const n = Object.keys(project.dimensions).filter(key => map[key] && map[key].state !== 'pending').length;
   return `${likenessText(ratings)} · ${n}/${Object.keys(project.dimensions).length} 项`;
 }
-function selectItem(item) {
+function selectItem(item, keepBlind = false) {
   active = item; refIndex = 0;
+  if (!keepBlind) blind = false;
+  $('recheck').hidden = !(item && item.recheck);
+  $('recheck').setAttribute('aria-pressed', blind && item && item.recheck ? 'true' : 'false');
+  document.querySelector('.review').classList.toggle('blind', Boolean(blind && item && item.recheck));
   refreshButtons();
   $('shot').textContent = item ? `${item.role} · ${item.title}` : '当前筛选没有样片';
   $('prompt').textContent = item?.prompt || '—';
@@ -273,7 +289,9 @@ function filter() {
     const b = button(undefined, () => selectItem(item)); b.className = 'item'; b.dataset.item = item.id;
     const im = node('img'); im.loading = 'lazy'; im.decoding = 'async'; im.src = thumb(item); im.alt = '';
     const text = node('span', item.title); const mark = node('small', reviewed(item)); mark.id = `count-${item.id}`;
-    text.append(mark); b.append(im, text); $('items').append(b);
+    text.append(mark);
+    if (item.recheck) text.append(node('small', '需复核', 'recheck'));
+    b.append(im, text); $('items').append(b);
   }
   $('count').textContent = `${items.length} 张`;
   selectItem(items.includes(active) ? active : items[0]);
@@ -306,6 +324,12 @@ function markInapplicable(scope = active) {
     count += 1;
   }
   status(count ? `已标记 ${count} 个不适用` : '没有需要标记的不适用维度');
+}
+function toggleBlind() {
+  if (!active || !active.recheck) { status('当前样片不在复核抽样里'); return; }
+  blind = !blind;
+  selectItem(active, true);
+  status(blind ? '复核模式：旧判断已隐藏，请独立重判' : '已退出复核模式');
 }
 function undo() {
   const last = lastEdits.pop();
@@ -350,6 +374,7 @@ function keydown(event) {
     cursorDim = next || 'likeness';
     return;
   }
+  if (key === 'R') { event.preventDefault(); return toggleBlind(); }
   if (key === 'y' || key === 'Y') { event.preventDefault(); return decideLikeness(active, 1, $('dim-likeness').querySelector('textarea')?.value || ''); }
   if (key === 'n' || key === 'N') { event.preventDefault(); return decideLikeness(active, 0, $('dim-likeness').querySelector('textarea')?.value || ''); }
   if (key === ' ') {
@@ -390,6 +415,7 @@ async function init() {
   $('undo').addEventListener('click', undo);
   $('adopt-all').addEventListener('click', () => adoptAll());
   $('na-all').addEventListener('click', () => markInapplicable());
+  $('recheck').addEventListener('click', toggleBlind);
   $('next-unreviewed').addEventListener('click', advanceToUnreviewed);
   $('auto-advance').checked = localStorage.getItem('review-auto-advance') !== 'off';
   $('auto-advance').addEventListener('change', e => localStorage.setItem('review-auto-advance', e.target.checked ? 'on' : 'off'));

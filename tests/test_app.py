@@ -110,6 +110,24 @@ class ReviewTests(unittest.TestCase):
         self.studio.feedback(dict(item='sample', dimension='pose', score=4, reviewer='评审'))
         self.assertEqual(self.studio.ratings()['sample']['pose']['reviewer'], '评审')
 
+    def test_recheck_sampling_payload_and_history(self):
+        studio = Studio(self.root, recheck_rate=1.0)
+        self.assertEqual(studio.recheck_pending(), set())
+        studio.feedback(dict(item='sample', dimension='likeness', score=1, seen_automatic={}))
+        self.assertEqual(studio.recheck_pending(), {'sample'})
+        self.assertTrue(list(studio.items_payload())[0]['recheck'])
+        studio.feedback(dict(item='sample', dimension='likeness', score=0, recheck=True, seen_automatic={}))
+        self.assertEqual(studio.recheck_pending(), set())
+        self.assertFalse(list(studio.items_payload())[0]['recheck'])
+        export = studio.export()
+        self.assertEqual(export['likeness_changes'][0]['recheck'], 0)
+        self.assertEqual(export['likeness_changes'][-1]['recheck'], 1)
+
+    def test_recheck_defaults_off_and_validates_boolean(self):
+        self.assertEqual(Studio(self.root).recheck_pending(), set())
+        with self.assertRaises(ValueError):
+            self.studio.feedback(dict(item='sample', dimension='likeness', score=1, recheck='yes', seen_automatic={}))
+
     def test_progress_counts_judged_items_per_batch(self):
         self.studio.feedback(dict(item='sample', dimension='likeness', score=1, seen_automatic={}))
         progress = self.studio.progress()

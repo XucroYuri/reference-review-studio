@@ -50,7 +50,7 @@ The importer uses the matching `SaveImage` graph branch when identifiable. Dynam
 
 ## Check whether AI evidence agrees with you
 
-Automatic scores are evidence, not labels. After a review pass, compare them with the human decisions before trusting or refitting them:
+Automatic scores are evidence, not labels. For label stability use `--recheck-rate` and `R` to blind re-check sampled items, then `tools/self_agreement.py` on the export.  After a review pass, compare them with the human decisions before trusting or refitting them:
 
 ```sh
 curl -s http://127.0.0.1:8765/api/export -o feedback.json
