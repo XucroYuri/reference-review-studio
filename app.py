@@ -1,6 +1,8 @@
 """Local-first review server. Run with Python 3.10 or newer."""
 import argparse
 from contextlib import closing
+from functools import lru_cache
+from io import BytesIO
 import json
 import mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,6 +13,11 @@ import sqlite3
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from albums import Albums
+
+try:
+    from PIL import Image
+except ImportError:  # The review server stays standard-library only when Pillow is absent.
+    Image = None
 
 WEB = Path(__file__).resolve().parent / 'web'
 SCALE = ['完全不符', '仅少量特征相符', '部分相符，偏差明显', '大致符合，仍有可见偏差', '高度符合，只有轻微偏差', '按现有证据完全符合']
@@ -24,6 +31,7 @@ DIMENSIONS = {
     'wardrobe': ('服装与配饰', '衣型、主色、指定配饰或配饰限制。'),
     'framing': ('视图与取景', '机位、朝向、景别、头脚和规定边界。'),
     'scene': ('场景与光线', '场景线索、道具、背景及照明。'),
+    'artifacts': ('技术瑕疵', '手指数量与关节结构、肢体连接、文字乱码、脏点、拼接或重复主体。无可见瑕疵为 5 星。'),
     'prompt': ('提示词整体一致性', '可见画面是否满足整体要求，综合考虑关键指令。'),
 }
 BODY = {'upper_body', 'waist_hips', 'legs'}
@@ -74,12 +82,17 @@ class Studio:
         path = self.project / 'auto.json'
         return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
 
-    def ratings(self):
+    def rating_rows(self, known=True):
         result = {}
         with closing(self.connect()) as conn:
-            for row in conn.execute('SELECT * FROM ratings'):
+            for row in conn.execute('SELECT * FROM ratings ORDER BY item, dimension'):
+                if known and row['item'] not in self.items:
+                    continue
                 result.setdefault(row['item'], {})[row['dimension']] = dict(row)
         return result
+
+    def ratings(self):
+        return self.rating_rows()
 
     def feedback(self, payload):
         item, dim = payload['item'], payload['dimension']
@@ -117,15 +130,65 @@ class Studio:
                          (item, dim, score, note, state, *(tuple(previous) if previous else (None, None, None)),
                           json.dumps(evidence, ensure_ascii=False)))
 
+    def undo(self, payload):
+        """Revert one dimension to the value recorded before its latest change."""
+        item, dim = payload['item'], payload['dimension']
+        if item not in self.items or (dim not in DIMENSIONS and dim != LIKENESS):
+            raise ValueError('Unknown item or dimension')
+        evidence = self.automatic().get(item, {}).get(dim)
+        if dim == LIKENESS:
+            evidence = payload.get('seen_automatic', self.automatic().get(item, {}))
+            if not isinstance(evidence, dict):
+                raise ValueError('Expected an automatic evidence snapshot')
+        with closing(self.connect()) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            current = conn.execute('SELECT score,note,state FROM ratings WHERE item=? AND dimension=?',
+                                   (item, dim)).fetchone()
+            last = conn.execute('SELECT * FROM changes WHERE item=? AND dimension=? ORDER BY id DESC LIMIT 1',
+                                (item, dim)).fetchone()
+            if not current or not last:
+                raise ValueError('没有可撤销的记录')
+            if last['previous_state'] is None and last['previous_score'] is None and last['previous_note'] is None:
+                # The first decision on this dimension was undone: the row returns to unrecorded.
+                conn.execute('DELETE FROM ratings WHERE item=? AND dimension=?', (item, dim))
+                restored = dict(score=None, note='', state='pending')
+            else:
+                restored = dict(score=last['previous_score'], note=last['previous_note'] or '',
+                                state=last['previous_state'] or 'pending')
+                conn.execute('''UPDATE ratings SET score=?,note=?,state=?,updated=CURRENT_TIMESTAMP
+                                WHERE item=? AND dimension=?''', (restored['score'], restored['note'],
+                                                                  restored['state'], item, dim))
+            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic)
+                            VALUES(?,?,?,?,?,?,?,?,?)''',
+                         (item, dim, restored['score'], restored['note'], restored['state'],
+                          current['score'], current['note'], current['state'],
+                          json.dumps(evidence, ensure_ascii=False)))
+        return dict(item=item, dimension=dim, **restored)
+
+    def coverage(self):
+        auto = self.automatic()
+        dims = {}
+        for dimension in DIMENSIONS:
+            bodies = [evidence[dimension] for item, evidence in auto.items() if item in self.items
+                      and isinstance(evidence, dict) and isinstance(evidence.get(dimension), dict)]
+            dims[dimension] = dict(items=len(bodies),
+                                   scored=sum(1 for body in bodies if type(body.get('score')) is int))
+        return dict(items=sum(1 for item in auto if item in self.items), total=len(self.items), dimensions=dims)
+
     def public_items(self):
         for item in self.items.values():
             refs = [{k: v for k, v in r.items() if k != 'image'} for r in item.get('references', [])]
             yield {**{k: v for k, v in item.items() if k not in {'image', 'checks'}}, 'references': refs}
 
     def export(self):
+        all_human = self.rating_rows(known=False)
+        human = {item: rows for item, rows in all_human.items() if item in self.items}
         with closing(self.connect()) as conn:
             history = [dict(row) for row in conn.execute('SELECT * FROM changes ORDER BY id')]
-        human = self.ratings()
+        orphans = {item: len(rows) for item, rows in all_human.items() if item not in self.items}
+        orphan_ratings = sum(orphans.values())
+        orphan_changes = sum(1 for row in history if row['item'] not in self.items)
+        history = [row for row in history if row['item'] in self.items]
         likeness = {}
         for item, ratings in human.items():
             if LIKENESS in ratings:
@@ -140,13 +203,33 @@ class Studio:
                 likeness_changes.append(row)
             else:
                 changes.append(row)
-        return dict(schema=2, scale=SCALE, dimensions=DIMENSIONS, items=list(self.public_items()),
+        return dict(schema=3, scale=SCALE, dimensions=DIMENSIONS, items=list(self.public_items()),
                     automatic=self.automatic(), human=human, changes=changes,
-                    likeness=likeness, likeness_changes=likeness_changes)
+                    likeness=likeness, likeness_changes=likeness_changes,
+                    coverage=self.coverage(),
+                    orphan_ratings=orphan_ratings, orphan_changes=orphan_changes,
+                    orphan_items=sorted(orphans))
 
 
 def likeness_label(score):
     return {1: 'yes', 0: 'no', None: 'pending'}[score]
+
+
+THUMB = 480
+
+
+@lru_cache(maxsize=512)
+def thumb_jpeg(path, modified, size, cap):
+    """Decode once into a bounded JPEG preview. Returns None when Pillow is unavailable."""
+    if Image is None:
+        return None
+    with Image.open(path) as source:
+        source.draft('RGB', (cap, cap))
+        image = source.convert('RGB')
+        image.thumbnail((cap, cap))
+        out = BytesIO()
+        image.save(out, format='JPEG', quality=84)
+    return out.getvalue()
 
 
 def handler(studio, albums=None):
@@ -186,7 +269,8 @@ def handler(studio, albums=None):
             try:
                 if parts == ['api', 'project']:
                     self.send_json(dict(title=studio.title, items=list(studio.public_items()), dimensions=DIMENSIONS,
-                                        body=sorted(BODY), scale=SCALE, ratings=studio.ratings(), auto=studio.automatic()))
+                                        body=sorted(BODY), scale=SCALE, ratings=studio.ratings(),
+                                        auto=studio.automatic(), coverage=studio.coverage()))
                 elif parts == ['api', 'export']:
                     self.send_json(studio.export(), download=True)
                 elif albums and parts[:2] == ['api', 'albums']:
@@ -212,15 +296,33 @@ def handler(studio, albums=None):
                     self.send_header('Cache-Control', 'no-store')
                     self.end_headers()
                     self.wfile.write(data)
-                elif len(parts) == 3 and parts[0] == 'media':
+                elif len(parts) == 3 and parts[0] in {'media', 'thumb'}:
                     item = studio.items[parts[1]]
                     value = item['image'] if parts[2] == 'output' else item['references'][int(parts[2])]['image']
-                    self.file(studio.asset(value))
+                    path = studio.asset(value)
+                    if parts[0] == 'thumb':
+                        stat = path.stat()
+                        data = thumb_jpeg(str(path), stat.st_mtime_ns, stat.st_size, THUMB)
+                        if data is not None:
+                            self.send_response(200)
+                            self.send_header('Content-Type', 'image/jpeg')
+                            self.send_header('Content-Length', str(len(data)))
+                            self.send_header('Cache-Control', 'no-store')
+                            self.end_headers()
+                            self.wfile.write(data)
+                            return
+                    self.file(path)
                 else:
-                    self.file(WEB / {'': 'index.html', 'app.js': 'app.js', 'style.css': 'style.css', 'albums': 'albums.html',
-                                     'albums.js': 'albums.js', 'albums.css': 'albums.css'}['/'.join(parts)])
+                    target = {'': 'index.html', 'app.js': 'app.js', 'style.css': 'style.css', 'albums': 'albums.html',
+                              'albums.js': 'albums.js', 'albums.css': 'albums.css'}.get('/'.join(parts))
+                    if target is None:
+                        raise KeyError('Unknown static path')
+                    self.file(WEB / target)
             except (KeyError, ValueError, IndexError, OSError):
-                self.send_error(404)
+                if urlsplit(self.path).path.startswith('/api/'):
+                    self.send_json({'error': '未知接口或参数'}, 404)
+                else:
+                    self.send_error(404)
 
         def do_POST(self):
             if not self.allowed():
@@ -239,6 +341,8 @@ def handler(studio, albums=None):
                 if self.path == '/api/rating':
                     studio.feedback(body)
                     self.send_json({'saved': True})
+                elif self.path == '/api/undo':
+                    self.send_json(studio.undo(body))
                 elif albums and self.path == '/api/albums/scan':
                     self.send_json(albums.launch('scan', body.get('path'), library_id=body.get('library'),
                                                refresh=body.get('refresh') is True))
@@ -248,7 +352,7 @@ def handler(studio, albums=None):
                 elif albums and self.path == '/api/albums/export':
                     self.send_json(albums.launch('export', body['library']))
                 else:
-                    self.send_error(404)
+                    self.send_json({'error': '未知接口'}, 404)
             except (KeyError, ValueError, TypeError, OSError) as exc:
                 self.send_json({'error': str(exc)}, 400)
 

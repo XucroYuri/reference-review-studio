@@ -1,0 +1,196 @@
+import copy
+import json
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+import app
+from examples.make_demo import picture
+from tools.build_dataset import build, caption_for, dhash, dedupe, hamming, measure
+
+
+def texture(path, seed):
+    """Deterministic non-portrait image so synthetic face images cannot collide."""
+    import random
+    from PIL import Image
+    rnd = random.Random(seed)
+    image = Image.new('RGB', (64, 72))
+    image.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(64 * 72)])
+    image.save(path)
+
+
+def write_ratings(db, rows):
+    with sqlite3.connect(db) as conn:
+        conn.executescript('''
+            CREATE TABLE IF NOT EXISTS ratings (
+                item TEXT, dimension TEXT, score INTEGER, note TEXT NOT NULL, state TEXT NOT NULL,
+                updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (item, dimension));
+            CREATE TABLE IF NOT EXISTS changes (
+                id INTEGER PRIMARY KEY, item TEXT, dimension TEXT, score INTEGER, note TEXT,
+                state TEXT, previous_score INTEGER, previous_note TEXT, previous_state TEXT, automatic TEXT,
+                updated TEXT DEFAULT CURRENT_TIMESTAMP);
+        ''')
+        conn.executemany('INSERT OR REPLACE INTO ratings(item,dimension,score,note,state) VALUES(?,?,?,?,?)', rows)
+
+
+class DatasetTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.project = self.root / 'project'
+        self.project.mkdir()
+        picture(self.project / 'a.png', 0, False, (72, 94, 115))
+        picture(self.project / 'b.png', 11, True, (38, 116, 108))
+        picture(self.project / 'c.png', -8, False, (180, 99, 85))
+        picture(self.project / 'd.png', 5, True, (12, 40, 90))
+        shutil.copyfile(self.project / 'a.png', self.project / 'dup.png')
+        if app.Image is not None:
+            from PIL import Image, PngImagePlugin
+            with Image.open(self.project / 'a.png') as image:
+                image.load()
+                meta = PngImagePlugin.PngInfo()
+                meta.add_text('comment', 're-encoded')
+                image.save(self.project / 'near.png', pnginfo=meta)
+        items = [dict(id='gen_a', image='a.png', title='绿色上衣 · 微笑', role='anran', batch='demo',
+                      seed=42, image_sha256='c' * 64, workflow_sha256='d' * 64, models=['x.safetensors']),
+                 dict(id='gen_b', image='b.png', title='红色上衣', role='anran', batch='demo'),
+                 dict(id='gen_c', image='c.png', title='中性表情', role='anran', batch='demo'),
+                 dict(id='gen_d', image='d.png', title='待判断', role='anran', batch='demo'),
+                 dict(id='gen_e', image='missing.png', title='缺文件', role='anran', batch='demo'),
+                 dict(id='gen_f', image='missing2.png', title='未判断', role='anran', batch='demo'),
+                 dict(id='gen_dup', image='dup.png', title='重复', role='anran', batch='demo'),
+                 dict(id='gen_near', image='near.png', title='近似重复', role='anran', batch='demo')]
+        (self.project / 'project.json').write_text(json.dumps({'items': items}), encoding='utf-8')
+        (self.project / 'auto.json').write_text('{}', encoding='utf-8')
+        write_ratings(self.project / 'reviews.sqlite3', [
+            ('gen_a', 'likeness', 1, '', 'rated'), ('gen_a', 'artifacts', 5, '', 'rated'),
+            ('gen_b', 'likeness', 1, '', 'rated'), ('gen_b', 'artifacts', 2, '', 'rated'),
+            ('gen_c', 'likeness', 0, '', 'rated'), ('gen_c', 'artifacts', 5, '', 'rated'),
+            ('gen_d', 'likeness', None, '', 'pending'), ('gen_d', 'artifacts', 5, '', 'rated'),
+            ('gen_e', 'likeness', 1, '', 'rated'), ('gen_e', 'artifacts', 5, '', 'rated'),
+            ('gen_dup', 'likeness', 1, '', 'rated'), ('gen_dup', 'artifacts', 5, '', 'rated'),
+            ('gen_near', 'likeness', 1, '', 'rated'), ('gen_near', 'artifacts', 5, '', 'rated')])
+        self.export = self.root / 'export'
+        (self.export / 'crop').mkdir(parents=True)
+        (self.export / 'original').mkdir()
+        texture(self.export / 'crop' / '00001.png', 1)
+        texture(self.export / 'crop' / '00002.png', 2)
+        texture(self.export / 'original' / '00001.png', 3)
+        records = [dict(schema=2, source='p1.jpg', album='安然anran/v1/01', note='正面', source_sha256='a' * 64,
+                        output_crop='crop/00001.png', output_original='original/00001.png'),
+                   dict(schema=2, source='p2.jpg', album='yome/02', note='', source_sha256='b' * 64,
+                        output_crop='crop/00002.png', output_original=None)]
+        (self.export / 'manifest.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in records), encoding='utf-8')
+        self.spec = dict(
+            out=str(self.root / 'dataset'), project=str(self.project),
+            generated=dict(require_likeness=True, min_scores={'artifacts': 3}, caption='title'),
+            real=dict(manifests=[str(self.export / 'manifest.jsonl')], include_crop=True,
+                      include_original=True, role='from_album', caption_template='{album} · {kind}'),
+            split=dict(val_fraction=0.0, seed='test'),
+            dedupe=dict(enabled=True, near_duplicate_hamming=6))
+
+    def test_build_filters_dedupes_and_writes_manifest(self):
+        result = build(copy.deepcopy(self.spec))
+        self.assertEqual(result['counts'], {'train': 4, 'val': 0})
+        self.assertEqual(result['skipped']['likeness_no'], 1)
+        self.assertEqual(result['skipped']['likeness_pending'], 2)
+        self.assertEqual(result['skipped']['low_score:artifacts'], 1)
+        self.assertEqual(result['skipped']['missing_file'], 1)
+        self.assertEqual(result['skipped']['exact_duplicate'], 1)
+        self.assertEqual(result['skipped']['near_duplicate'], 1)
+        out = Path(result['out'])
+        rows = [json.loads(line) for line in (out / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(len(rows), 4)
+        by_id = {row['id']: row for row in rows}
+        generated = by_id['gen:gen_a']
+        self.assertEqual(generated['caption'], '绿色上衣 · 微笑')
+        self.assertEqual(generated['gate']['scores'], {'artifacts': 5})
+        self.assertEqual(generated['provenance']['batch'], 'demo')
+        self.assertEqual(generated['provenance']['seed'], 42)
+        self.assertEqual(generated['provenance']['workflow_sha256'], 'd' * 64)
+        self.assertEqual(generated['provenance']['models'], ['x.safetensors'])
+        for row in rows:
+            path = out / row['path']
+            self.assertTrue(path.is_file(), row['path'])
+            self.assertEqual(len(row['sha256']), 64)
+            self.assertTrue((out / 'images' / (Path(row['path']).stem + '.txt')).is_file())
+        real = by_id['real:安然anran-v1-01:p1.jpg:crop']
+        self.assertEqual(real['role'], '安然anran')
+        self.assertEqual(real['caption'], '安然anran/v1/01 · crop')
+        self.assertEqual(real['gate']['source_sha256'], 'a' * 64)
+        self.assertIn('安然anran/v1/01', real['group'])
+        summary = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
+        self.assertEqual(summary['by_source'], {'generated': 1, 'real': 3})
+        self.assertEqual(summary['counts'], {'train': 4, 'val': 0})
+        self.assertIn('project.json', summary['inputs'])
+        self.assertIn('reviews.sqlite3', summary['inputs'])
+        self.assertEqual(len((out / 'skipped.jsonl').read_text(encoding='utf-8').splitlines()), 7)
+
+    def test_split_keeps_groups_whole(self):
+        spec = copy.deepcopy(self.spec)
+        spec['split'] = dict(val_fraction=0.5, seed='test')
+        result = build(spec)
+        self.assertTrue(result['val_groups'])
+        rows = [json.loads(line) for line in (Path(result['out']) / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual({row['split'] for row in rows}, {'train', 'val'})
+        groups = {}
+        for row in rows:
+            groups.setdefault(row['group'], set()).add(row['split'])
+        self.assertTrue(all(len(splits) == 1 for splits in groups.values()), groups)
+        self.assertEqual(sum(1 for row in rows if row['split'] == 'val'), sum(
+            len([r for r in rows if r['group'] == group]) for group in result['val_groups']))
+
+    def test_single_group_cannot_produce_validation(self):
+        spec = copy.deepcopy(self.spec)
+        spec.pop('real')
+        spec['split'] = dict(val_fraction=0.5, seed='test')
+        result = build(spec)
+        self.assertEqual(result['counts'], {'train': 1, 'val': 0})
+        self.assertEqual(result['val_groups'], [])
+        summary = json.loads((Path(result['out']) / 'summary.json').read_text(encoding='utf-8'))
+        self.assertIn('单个分组', summary['split']['note'])
+
+    def test_duplicate_and_existing_output_guards(self):
+        build(copy.deepcopy(self.spec))
+        with self.assertRaises(ValueError):
+            build(copy.deepcopy(self.spec))
+        result = build(copy.deepcopy(self.spec), force=True)
+        self.assertEqual(result['counts'], {'train': 4, 'val': 0})
+
+    def test_empty_selection_is_an_error(self):
+        spec = copy.deepcopy(self.spec)
+        spec.pop('real')
+        spec['generated']['min_scores'] = {'artifacts': 99}
+        with self.assertRaises(ValueError):
+            build(spec)
+
+    def test_unreadable_files_are_reported(self):
+        if app.Image is None:
+            self.skipTest('Pillow is not installed')
+        (self.export / 'crop' / '00003.png').write_text('not an image')
+        records = json.loads((self.export / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()[0])
+        records['output_crop'] = 'crop/00003.png'
+        with (self.export / 'manifest.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(records) + '\n')
+        result = build(copy.deepcopy(self.spec))
+        self.assertEqual(result['skipped'].get('unreadable'), 1)
+
+    def test_helpers(self):
+        self.assertEqual(caption_for({'title': 'T', 'prompt': 'P'}, 'title'), 'T')
+        self.assertEqual(caption_for({'title': 'T', 'prompt': 'P'}, 'prompt'), 'P')
+        self.assertEqual(caption_for({'title': 'T'}, 'none'), '')
+        if app.Image is None:
+            self.skipTest('Pillow is not installed')
+        first = dhash(self.project / 'a.png')
+        second = dhash(self.project / 'near.png')
+        other = dhash(self.project / 'c.png')
+        self.assertEqual(first, second)
+        self.assertEqual(hamming(first, second), 0)
+        self.assertGreater(hamming(first, other), 6)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,6 +1,13 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
 
-from albums import REASONS, square_crop
+import app
+from albums import Albums, REASONS, square_crop
+from examples.make_demo import picture
 
 
 class CropTests(unittest.TestCase):
@@ -33,6 +40,64 @@ class CropTests(unittest.TestCase):
         self.assertLessEqual(y + side, 600)
         for reason in REASONS.values():
             self.assertTrue(reason)
+
+    def make_albums(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = Path(tmp.name) / 'project'
+        project.mkdir()
+        gallery = Path(tmp.name) / 'gallery'
+        gallery.mkdir()
+        picture(gallery / 'photo.png', 0, False, (72, 94, 115))
+        picture(gallery / 'other.png', 11, True, (38, 116, 108))
+        gallery = gallery.resolve()
+        albums = Albums(project, [gallery])
+        library = hashlib.sha256(os.fsencode(gallery.resolve())).hexdigest()[:24]
+        with albums.connect() as conn:
+            conn.execute('INSERT OR IGNORE INTO libraries VALUES(?,?,?)', (library, str(gallery), gallery.name))
+            for name, picks in (('photo.png', (1, 1)), ('other.png', (1, 0))):
+                stat = (gallery / name).stat()
+                conn.execute('''INSERT INTO photos(library,relative,album,modified,size,token,indexed,width,height,box,reason,sharpness,crop_pick,full_pick)
+                    VALUES(?,?,?,?,?,?,1,240,300,?, '', 80,?,?)''',
+                    (library, name, 'albumA', stat.st_mtime_ns, stat.st_size, 'jobtoken',
+                     json.dumps([40, 40, 160]), *picks))
+        return albums, gallery, library
+
+    def test_export_manifest_carries_hashes_and_summary(self):
+        if app.Image is None:
+            self.skipTest('Pillow is not installed')
+        albums, gallery, library = self.make_albums()
+        albums.export('job1', library, gallery)
+        destination = albums.export_root / 'dataset-job1'
+        records = [json.loads(line) for line in (destination / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(len(records), 2)
+        photo = next(r for r in records if r['source'] == 'photo.png')
+        other = next(r for r in records if r['source'] == 'other.png')
+        source_hash = hashlib.sha256((gallery / 'photo.png').read_bytes()).hexdigest()
+        self.assertEqual(photo['source_sha256'], source_hash)
+        self.assertEqual(photo['width'], 240)
+        self.assertEqual(photo['crop'], [40, 40, 160])
+        self.assertTrue(photo['override'] is False)
+        crop = destination / photo['output_crop']
+        self.assertEqual(photo['output_crop_sha256'], hashlib.sha256(crop.read_bytes()).hexdigest())
+        original = destination / photo['output_original']
+        self.assertEqual(photo['output_original_sha256'], source_hash)
+        self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), source_hash)
+        self.assertIsNone(other['output_original'])
+        summary = json.loads((destination / 'summary.json').read_text(encoding='utf-8'))
+        self.assertEqual(summary['selected'], 2)
+        self.assertEqual(summary['crops'], 2)
+        self.assertEqual(summary['originals'], 1)
+        self.assertEqual(summary['schema'], 2)
+
+    def test_export_aborts_when_a_source_changed(self):
+        if app.Image is None:
+            self.skipTest('Pillow is not installed')
+        albums, gallery, library = self.make_albums()
+        picture(gallery / 'photo.png', 5, True, (10, 10, 10))
+        with self.assertRaises(ValueError):
+            albums.export('job2', library, gallery)
+        self.assertFalse((albums.export_root / 'dataset-job2').exists())
 
 
 if __name__ == '__main__':

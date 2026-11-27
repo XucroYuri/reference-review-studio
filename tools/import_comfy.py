@@ -19,9 +19,14 @@ def linked_nodes(graph, key):
     return [node for key, node in graph.items() if key in seen]
 
 
+MODEL_KEYS = {'ckpt_name', 'unet_name', 'lora_name', 'clip_name', 'vae_name'}
+
+
 def describe(file, output_root, input_root):
+    image_bytes = file.read_bytes()
     with Image.open(file) as img:
-        graph = json.loads(img.info.get('prompt') or '{}')
+        raw_prompt = img.info.get('prompt') or ''
+        graph = json.loads(raw_prompt or '{}')
     names = [key for key, node in graph.items() if node.get('class_type') == 'SaveImage'
              and file.stem.startswith(Path(str(node.get('inputs', {}).get('filename_prefix', ''))).name + '_')]
     if len(names) > 1:
@@ -40,7 +45,15 @@ def describe(file, output_root, input_root):
             if ref.is_relative_to(input_root) and ref.is_file() and ref.suffix.lower() in {'.jpg', '.jpeg', '.png', '.webp', '.avif'}:
                 if not any(r['image'] == str(ref) for r in refs):
                     refs.append(dict(image=str(ref), label=f'输入参考 {len(refs)+1}'))
-    result = dict(title=file.stem, image=str(file), prompt=prompts[0] if len(prompts) == 1 else '', references=refs)
+    result = dict(title=file.stem, image=str(file), prompt=prompts[0] if len(prompts) == 1 else '', references=refs,
+                  image_sha256=sha256(image_bytes).hexdigest())
+    if raw_prompt:
+        result['workflow_sha256'] = sha256(raw_prompt.encode('utf-8')).hexdigest()
+    models = sorted({value for node in (graph.values() if graph else [])
+                     for key, value in node.get('inputs', {}).items()
+                     if key in MODEL_KEYS and isinstance(value, str)})
+    if models:
+        result['models'] = models
     if len(seeds) == 1:
         result['seed'] = seeds.pop()
     if len(prompts) > 1:

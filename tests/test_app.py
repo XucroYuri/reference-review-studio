@@ -1,8 +1,12 @@
+import io
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
+import app
 from app import Studio
 from tools.summarize_feedback import summarize, summarize_likeness
 
@@ -57,6 +61,85 @@ class ReviewTests(unittest.TestCase):
         (self.root / 'link.png').symlink_to(self.root.parent / 'escape.png')
         with self.assertRaises(ValueError):
             self.studio.asset('link.png')
+
+    def test_coverage_counts_evidence_rows_and_scored_rows(self):
+        self.studio.auto = None
+        (self.root / 'auto.json').write_text(json.dumps({'sample': {
+            'pose': self.auto,
+            'face': dict(score=None, method='evidence without a star'),
+            'expression': dict(score=2, method='scored')}}, ensure_ascii=False), encoding='utf-8')
+        self.studio = Studio(self.root)
+        coverage = self.studio.coverage()
+        self.assertEqual(coverage['items'], 1)
+        self.assertEqual(coverage['total'], 1)
+        self.assertEqual(coverage['dimensions']['pose']['items'], 1)
+        self.assertEqual(coverage['dimensions']['pose']['scored'], 1)
+        self.assertEqual(coverage['dimensions']['face']['items'], 1)
+        self.assertEqual(coverage['dimensions']['face']['scored'], 0)
+        self.assertEqual(coverage['dimensions']['legs']['items'], 0)
+        export = self.studio.export()
+        self.assertEqual(export['coverage']['dimensions']['expression']['scored'], 1)
+
+    def test_export_schema_reports_new_dimension(self):
+        export = self.studio.export()
+        self.assertEqual(export['schema'], 3)
+        self.assertIn('artifacts', export['dimensions'])
+        self.assertEqual(len(export['dimensions']), 11)
+        self.assertEqual(export['orphan_ratings'], 0)
+        self.assertEqual(export['orphan_items'], [])
+
+    def test_orphan_ratings_are_reported_not_surfaced(self):
+        with sqlite3.connect(self.studio.db) as conn:
+            conn.execute("INSERT INTO ratings(item,dimension,score,note,state) VALUES('gone','pose',3,'','rated')")
+        self.assertNotIn('gone', self.studio.ratings())
+        export = self.studio.export()
+        self.assertEqual(export['orphan_ratings'], 1)
+        self.assertEqual(export['orphan_items'], ['gone'])
+        self.assertNotIn('gone', export['human'])
+
+    def test_undo_restores_previous_value_and_first_decision(self):
+        self.studio.feedback(dict(item='sample', dimension='pose', score=4))
+        self.assertEqual(self.studio.ratings()['sample']['pose']['score'], 4)
+        result = self.studio.undo(dict(item='sample', dimension='pose'))
+        self.assertEqual(result['state'], 'pending')
+        self.assertIsNone(result['score'])
+        self.assertNotIn('pose', self.studio.ratings().get('sample', {}))
+        history = self.studio.export()['changes']
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[-1]['previous_score'], 4)
+        self.studio.feedback(dict(item='sample', dimension='pose', score=4))
+        self.studio.feedback(dict(item='sample', dimension='pose', score=2))
+        self.studio.undo(dict(item='sample', dimension='pose'))
+        self.assertEqual(self.studio.ratings()['sample']['pose']['score'], 4)
+
+    def test_undo_requires_a_history_row(self):
+        with self.assertRaises(ValueError):
+            self.studio.undo(dict(item='sample', dimension='pose'))
+
+    def test_undo_likeness_restores_decision(self):
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=1, seen_automatic={}))
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=0, seen_automatic={}))
+        self.studio.undo(dict(item='sample', dimension='likeness', seen_automatic={}))
+        self.assertEqual(self.studio.export()['likeness']['sample']['decision'], 'yes')
+
+    def test_thumb_jpeg_is_bounded_or_falls_back(self):
+        if app.Image is None:
+            self.skipTest('Pillow is not installed')
+        from PIL import Image as PILImage
+        path = self.root / 'output.png'
+        PILImage.new('RGB', (900, 1200), (30, 60, 90)).save(path)
+        stat = path.stat()
+        data = app.thumb_jpeg(str(path), stat.st_mtime_ns, stat.st_size, app.THUMB)
+        self.assertIsNotNone(data)
+        self.assertTrue(data.startswith(b'\xff\xd8'))
+        with PILImage.open(io.BytesIO(data)) as image:
+            self.assertLessEqual(max(image.size), app.THUMB)
+
+    def test_thumb_falls_back_without_pillow(self):
+        path = self.root / 'output.png'
+        path.write_bytes(b'not a real image')
+        with mock.patch.object(app, 'Image', None):
+            self.assertIsNone(app.thumb_jpeg(str(path), 1, 2, 480))
 
 
 if __name__ == '__main__':

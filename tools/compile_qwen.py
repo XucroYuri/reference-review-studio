@@ -57,8 +57,8 @@ def compile_graph(spec):
         posewear=shot.get('posewear')
         if len(refs)>4 or len(set(refs))!=len(refs):
             raise ValueError(f'{shot_id}: supply up to four distinct references')
-        if posewear is not None and (len(refs)!=2 or not shot.get('prompt')):
-            raise ValueError(f'{shot_id}: PoseWear requires two identity images and an explicit prompt')
+        if posewear is not None and (len(refs) not in (2, 3) or not shot.get('prompt')):
+            raise ValueError(f'{shot_id}: PoseWear requires two identity images, an optional body reference, and an explicit prompt')
         if len(refs)!=3 and not shot.get('prompt'):
             raise ValueError(f'{shot_id}: set an explicit prompt when using a reference count other than three')
         ref_nodes=[]

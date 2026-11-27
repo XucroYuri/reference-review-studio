@@ -12,7 +12,7 @@ python3 examples/make_demo.py .local/demo
 python3 app.py --project .local/demo
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. The desk is keyboard-first (`0`–`5`, `y`/`n`, space, arrows, `u`), writes stay queued rather than dropped, and the queue uses bounded JPEG thumbnails while the comparison keeps full resolution. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
 
 ## Review your own batches
 
@@ -47,6 +47,27 @@ python app.py --project .local/review
 ```
 
 The importer uses the matching `SaveImage` graph branch when identifiable. Dynamic references and ambiguous multi-prompt graphs can be attached in the manifest. Use image crops, not filesystem-specific workflow paths, as the review evidence.
+
+## Check whether AI evidence agrees with you
+
+Automatic scores are evidence, not labels. After a review pass, compare them with the human decisions before trusting or refitting them:
+
+```sh
+curl -s http://127.0.0.1:8765/api/export -o feedback.json
+python tools/calibrate.py feedback.json --out calibration.json
+```
+
+The report gives paired counts, exact/within-one agreement, error direction, quadratic weighted kappa, a per-score mapping table and an exploratory face-threshold sweep. It marks insufficient samples as insufficient instead of inventing a threshold. See [AI agreement and calibration](docs/calibration.md).
+
+## Assemble a training dataset
+
+Review decisions and album exports are not yet a dataset. `tools/build_dataset.py` applies explicit gates (human `像` decisions plus optional star floors), hashes every copied file, assigns whole groups to train/validation, drops exact and near duplicates, writes captions and a manifest with provenance, and records every exclusion:
+
+```sh
+python tools/build_dataset.py --spec .local/dataset-spec.json
+```
+
+See [assemble a training dataset](docs/dataset.md) for the spec, output layout and verification.
 
 ## Body and proportion fidelity
 

@@ -292,7 +292,11 @@ class Albums:
                                 row['width'],row['height'],1400 if mode=='detail' else 520)
 
     def export(self, job, library, root):
+        from datetime import datetime, timezone
         from PIL import Image,ImageOps
+
+        def digest(path):
+            return sha256(path.read_bytes()).hexdigest()
 
         with self.connect() as conn:
             rows = conn.execute('''SELECT * FROM photos WHERE library=? AND token IS NOT NULL AND indexed=1
@@ -314,19 +318,37 @@ class Albums:
                         raise ValueError(f'源图已变化，请重新扫描：{row["relative"]}')
                     box=json.loads(row['override_box'] or row['box'])
                     prefix=f'{index:05d}'
+                    record=dict(schema=2, source=row['relative'], album=row['album'], crop=box, note=row['note'],
+                        source_bytes=stat.st_size, source_sha256=digest(path),
+                        width=row['width'], height=row['height'], reason=row['reason'], sharpness=row['sharpness'],
+                        override=bool(row['override_box']),
+                        output_crop=None, output_crop_sha256=None,
+                        output_original=None, output_original_sha256=None)
                     if row['crop_pick']:
                         x,y,side=box
+                        crop_path=stage/'crop'/f'{prefix}.png'
                         with Image.open(path) as source:
-                            ImageOps.exif_transpose(source).crop((x,y,x+side,y+side)).convert('RGB').save(stage/'crop'/f'{prefix}.png')
+                            ImageOps.exif_transpose(source).crop((x,y,x+side,y+side)).convert('RGB').save(crop_path)
+                        record['output_crop']=f'crop/{prefix}.png'
+                        record['output_crop_sha256']=digest(crop_path)
                     if row['full_pick']:
-                        shutil.copy2(path,stage/'original'/f'{prefix}{path.suffix.lower()}')
-                    stream.write(json.dumps(dict(source=row['relative'],album=row['album'],crop=box,note=row['note'],
-                        output_crop=f'crop/{prefix}.png' if row['crop_pick'] else None,
-                        output_original=f'original/{prefix}{path.suffix.lower()}' if row['full_pick'] else None),ensure_ascii=False)+'\n')
+                        original_path=stage/'original'/f'{prefix}{path.suffix.lower()}'
+                        shutil.copy2(path,original_path)
+                        record['output_original']=f'original/{prefix}{path.suffix.lower()}'
+                        record['output_original_sha256']=digest(original_path)
+                    stream.write(json.dumps(record,ensure_ascii=False)+'\n')
                     if index%12==0:
                         self.progress(job,'exporting',index,len(rows))
             destination=self.export_root/f'dataset-{job}'
             stage.rename(destination)
+            written=[json.loads(line) for line in (destination/'manifest.jsonl').read_text(encoding='utf-8').splitlines() if line]
+            if len(written)!=len(rows) or any(not (destination/p).is_file()
+                    for record in written for p in (record['output_crop'],record['output_original']) if p):
+                raise ValueError('导出清单校验失败，请重试')
+            summary=dict(schema=2, job=job, library=library, root=str(root), created=datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                selected=len(rows), crops=sum(1 for r in written if r['output_crop']),
+                originals=sum(1 for r in written if r['output_original']))
+            (destination/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
         except Exception:
             # Keep the partial directory off the published export path for diagnosis.
             raise

@@ -1,6 +1,7 @@
 """Run against a disposable demo server using Playwright."""
 import argparse
 import json
+import re
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -15,6 +16,9 @@ with sync_playwright() as pw:
     page.goto(a.url)
     page.wait_for_load_state('networkidle')
     expect(page.locator('#count')).to_have_text('2 张')
+    expect(page.locator('#items .item img').first).to_have_attribute('src', re.compile(r'/thumb/'))
+    expect(page.locator('#progress')).to_have_text('已判断 0/2')
+    page.locator('#auto-advance').uncheck()
     page.get_by_role('button', name='放大生成结果').click()
     expect(page.locator('#zoom')).to_be_visible()
     page.get_by_role('button', name='关闭大图').click()

@@ -13,6 +13,21 @@ Use a six-category Likert-type ordinal scale. Each dimension has its own decisio
 
 Judge face features against comparable angles and lighting. Evaluate upper body, waist/hips and legs only when the reference provides evidence for the visible region. Clothes, foreshortening and occlusion can invalidate a body comparison. Use reference alternatives to separate expression, outfit, angle, framing and identity. Treat fictional character identity as visually observable design features.
 
+`技术瑕疵` (technical artifacts) is a separate dimension for hands, limb connections, garbled text, smudges and stitching. A beautiful face with six fingers must not pass only because the face and pose scores are high. It is reviewable on every crop.
+
+## Framing-aware applicability
+
+A crop can only support labels for the regions it shows. `tools/infer_framing.py` reads the camera clause in the prompt (full-body, chest-up, waist-up, head-and-shoulders) and writes an explicit `framing` and `applicability` map into `project.json`:
+
+| Inferred framing | upper_body | waist_hips | legs | pose |
+|---|---|---|---|---|
+| full body | yes | yes | yes | yes |
+| waist / knee / thigh crop | yes | yes | no | yes |
+| chest-up | yes | no | no | no |
+| head and shoulders | no | no | no | no |
+
+Unset dimensions stay reviewable. A `false` entry means "this crop cannot support that label": the desk shows the hint, marks the row with an amber edge, and offers `不适用` as the natural action. It is guidance, not a lock — an explicit override is always allowed and recorded. Prefer unannotated framing over a guessed one; the tool prints how many prompts it could not classify. Preserve manual `applicability` edits by running without `--force` unless you mean to replace them.
+
 ## Automatic checks
 
 Text checks provide a target and a plausible failure cue for the same dimension. The model embeds both texts and one generated image into a common space. The scorer records both cosines and their difference. Bins split at `-0.06, -0.025, 0.015, 0.05, 0.09`. These are initial engineering cutoffs. They require calibration with your domain and contrast set. A contrast against an obviously unrelated alternative can exaggerate confidence. Use close alternatives and narrow checks. For overall prompt adherence, a single contrast is only suitable for triage.
@@ -45,9 +60,23 @@ The export stores the independent decision under `likeness`, its revisions under
 
 ## Use human feedback to calibrate
 
+Run `tools/calibrate.py` on the export before changing any cutoff: it reports paired counts, exact/within-one agreement, error direction, quadratic weighted kappa and a per-score mapping table, and marks thin samples as insufficient. See [calibration](calibration.md).
+
 1. Sample across batch, identity, angle, expression and score range. Record evidence on changes and uncertain or inapplicable cases.
 2. Compare model and human decisions per dimension. Keep independent reviewer and batch holdouts where possible. Check face separately for each angle and verify prompt contrasts isolate one feature.
 3. Inspect low-human examples and repeated corrections with the summary CLI. Notes are hypotheses for changing reference selection, crop, composition control, or a prompt variable.
 4. Revise one knob at a time and run matched-seed controls. Refit rating cutoffs only after sufficient paired evidence. Use ordinal error and agreement distributions, or weighted kappa with an independent review set.
 
 The exported feedback is intended for experiment design and calibration. It includes all recorded revisions, with automatic evidence at the time of the edit. The app preserves each human decision and never derives a training approval from a star total.
+
+## Keys that protect human attention
+
+The desk is keyboard-first because a 10-dimension review costs about 14 mouse actions per sample. `0`–`5` rate the current dimension and move the cursor to the next reviewable one, `y`/`n` decide `像`/`不像` and can jump to the next unreviewed sample, `空格` records `不适用`, `←`/`→` move between samples, and `u` undoes the last saved change. `Ctrl+→` jumps to the next sample without a likeness decision.
+
+Writes are optimistic and queued per item and dimension: a fast operator cannot lose a rating because an earlier request is still in flight. When a write fails, the row rolls back to the previous saved value and the status line carries the error; nothing is dropped silently. The revision history keeps the value each undo replaced, so undo is itself auditable.
+
+The queue loads bounded JPEG thumbnails instead of full PNG outputs: on a 187-item project the first screen dropped from 26.4 MB of image transfer to 2.2 MB, and the live private project loads about 160 KB of thumbnails. Full-resolution images are only fetched for the side-by-side comparison.
+
+## Export schema 3
+
+The export keeps `automatic`, `human`, `changes`, `likeness`, `likeness_changes`, the scale and the 11-dimension dictionary. It also reports `orphan_ratings`, `orphan_changes` and `orphan_items`: decisions left in the SQLite store for item IDs that no longer exist in `project.json`. Orphan rows stay in the database (a temporarily removed item keeps its history) but are not presented as current human labels. `schema: 2` exports do not contain `artifacts` and should be re-exported rather than compared against schema 3.
