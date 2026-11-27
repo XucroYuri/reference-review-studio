@@ -17,6 +17,8 @@ Judge face features against comparable angles and lighting. Evaluate upper body,
 
 Text checks provide a target and a plausible failure cue for the same dimension. The model embeds both texts and one generated image into a common space. The scorer records both cosines and their difference. Bins split at `-0.06, -0.025, 0.015, 0.05, 0.09`. These are initial engineering cutoffs. They require calibration with your domain and contrast set. A contrast against an obviously unrelated alternative can exaggerate confidence. Use close alternatives and narrow checks. For overall prompt adherence, a single contrast is only suitable for triage.
 
+For narrow text checks such as expression, an optional `output_crop` beside `target` and `alternative` limits the image embedding to the relevant visible region.
+
 For a visible body or face region, supply two comparable real examples and independent normalized `[left, top, right, bottom]` crop boxes. The control should be the same region with similar lighting, angles and clothing but the relevant feature visibly differs. Do not substitute an unrelated full image. The region similarity score captures appearance and is affected by stance and styling.
 
 ```json
@@ -33,7 +35,7 @@ For a visible body or face region, supply two comparable real examples and indep
 }
 ```
 
-Existing validated face signals can be imported separately in `auto.json`. The schema is a mapping of item ID → dimension → `{score, method, raw, provisional}`. `target`, `alternative`, and `margin` are optional evidence fields. Use one actual identity metric, record its provenance and avoid assigning a face score from a global embedding alone.
+Existing validated face signals can be imported separately in `auto.json`. The schema is a mapping of item ID → dimension → `{score, method, raw, provisional}`. `target`, `alternative`, and `margin` are optional evidence fields. Set `score` to `null` to preserve raw evidence while withholding a star suggestion for an uncalibrated dimension. Use one actual identity metric, record its provenance and avoid assigning a face score from a global embedding alone.
 
 ## Use human feedback to calibrate
 

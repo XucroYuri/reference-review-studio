@@ -65,7 +65,7 @@ def main():
                     continue
                 expected, alternative = spec.get('target'), spec.get('alternative')
                 if expected and alternative:
-                    similarities = encode([expected, alternative]) @ vector(item['image'])
+                    similarities = encode([expected, alternative]) @ vector(item['image'], spec.get('output_crop'))
                     margin = float(similarities[0] - similarities[1])
                     row[dimension] = dict(score=grade(margin), method='EmbeddingGemma 2 · image/text contrast',
                                           target=expected, alternative=alternative, raw=[round(float(x), 5) for x in similarities],

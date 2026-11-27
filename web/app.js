@@ -84,7 +84,7 @@ function dimensionRow(key, label, hint, item) {
   }
   const summary = node('div', undefined, 'evidence');
   if (auto) {
-    summary.append(node('span', `AI ${auto.score}★${auto.provisional ? ' · 预估' : ''}`, 'suggested'), document.createTextNode(` · ${auto.method}`));
+    summary.append(node('span', Number.isInteger(auto.score) ? `AI ${auto.score}★${auto.provisional ? ' · 预估' : ''}` : 'AI 有证据 · 暂无建议星级', 'suggested'), document.createTextNode(` · ${auto.method}`));
     const detail = node('details'); detail.append(node('summary', '评分依据'));
     if (auto.target) detail.append(node('p', `目标 · ${auto.target}`));
     if (auto.alternative) detail.append(node('p', `对照 · ${auto.alternative}`));
@@ -94,7 +94,7 @@ function dimensionRow(key, label, hint, item) {
   const humanLabel = human?.state === 'not_applicable' ? '人工 · 不适用' : human?.state === 'rated' ? `人工 · ${human.score}★ ${project.scale[human.score]}` : '人工 · 待复核';
   row.append(stars, summary, node('div', humanLabel, 'selected'));
   const actions = node('div', undefined, 'actions');
-  if (auto) actions.append(button('采用 AI 分', () => save(item, key, auto.score, 'rated', note.value)));
+  if (Number.isInteger(auto?.score)) actions.append(button('采用 AI 分', () => save(item, key, auto.score, 'rated', note.value)));
   actions.append(button('不适用', () => save(item, key, null, 'not_applicable', note.value)),
     button('恢复待审', () => save(item, key, null, 'pending', note.value)),
     button('保存备注', () => save(item, key, human?.score ?? null, human?.state || 'pending', note.value)));

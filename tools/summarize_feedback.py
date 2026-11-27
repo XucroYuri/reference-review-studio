@@ -31,7 +31,7 @@ def summarize(export):
                 aggregate['low_human'].append(item)
             # Compare to the model revision shown when the reviewer acted.
             evidence = evidence_at_review.get((item, dim))
-            if evidence is not None:
+            if evidence is not None and type(evidence.get('score')) is int:
                 delta = score - evidence['score']
                 aggregate['paired'] += 1
                 aggregate['lowered'] += delta < 0
