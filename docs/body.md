@@ -47,7 +47,7 @@ Select full-body originals in the album desk and pass one as a third reference i
 
 ## 4. Pose references can carry the wrong body
 
-A pose reference is a photograph of a real person. Passing it as an editing reference can transfer that person's head-to-body ratio, shoulder and hip proportions. Two cheap checks with the profiles above:
+A pose reference may be a photograph or a stylized 3D mannequin with fashion proportions (small head, long legs). Passing it as an editing reference can transfer those proportions. Two cheap checks with the profiles above:
 
 - **Within-role vs within-pose similarity.** If generated bodies are more similar across roles sharing one pose than across poses within one role, the pose guide is dominating the body.
 - **Pose-reference similarity.** Compare each generated image's body vector with its pose guide's profile and with the role profile. Consistently higher similarity to the guide is evidence of leakage.
@@ -58,6 +58,8 @@ Mitigations, roughly in order of preference:
 2. Keep the photo guide but pair it with a body reference and an explicit body clause, then verify with the checks above.
 3. Crop or mask the guide to the limb arrangement, removing face and torso shading.
 4. Separate pose and appearance into different controls when the workflow supports it.
+
+Validation caveat: swapping a mannequin guide for a skeleton, adding a body reference, and adding directional proportion text were each tested at matched seed on one reference-edit model. None of them moved measured whole-body proportions toward the source roles; the outputs stayed inside a narrow prior while the real photos spanned a wider range. A skeleton guide alone also weakened pose adherence. Treat image- and text-level body conditioning as unproven until measured on your own model, and prefer structural control when proportions matter: rescale skeleton joints to the target ratio and drive pose through a dedicated pose control, use a two-stage identity/body pipeline, or train the character on full-body photographs.
 
 ## Audit and next iteration
 
