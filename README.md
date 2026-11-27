@@ -79,7 +79,7 @@ See [assemble a training dataset](docs/dataset.md) for the spec and output layou
 
 ## Body and proportion fidelity
 
-Face-only references tend to average body proportions. A local multimodal embedding model can map each character's full-body photos to a fuzzy body profile, inject framing-aware body clauses, and audit whether pose guides leak their own body. See [body and proportion fidelity](docs/body.md); the tools are `tools/body_profile.py`, `tools/body_prompt.py` and `tools/body_consistency.py`.
+Face-only references tend to average body proportions. A local multimodal embedding model can map each character's full-body photos to a fuzzy body profile, inject framing-aware body clauses, and audit whether pose guides leak their own body. See [body and proportion fidelity](docs/body.md); the tools are `tools/body_profile.py`, `tools/body_prompt.py` and `tools/body_consistency.py`. `tools/body_measure.py` measures YOLO pose + SCRFD face indices on generated images and attaches the comparison with real-photo anchors as evidence without a star suggestion; see [measured body evidence](docs/body-measure.md).
 
 ## Optional local AI scoring
 

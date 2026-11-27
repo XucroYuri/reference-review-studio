@@ -188,7 +188,7 @@ function dimensionRow(key, label, hint, item) {
     const detail = node('details'); detail.append(node('summary', '评分依据'));
     if (auto.target) detail.append(node('p', `目标 · ${auto.target}`));
     if (auto.alternative) detail.append(node('p', `对照 · ${auto.alternative}`));
-    if (auto.raw !== undefined) detail.append(node('p', `原始余弦 · ${JSON.stringify(auto.raw)}`));
+    if (auto.raw !== undefined) detail.append(node('p', `证据数据 · ${JSON.stringify(auto.raw)}`));
     summary.append(detail);
   } else summary.textContent = applicable === false ? '参考范围不足 · 可记不适用' : 'AI 暂无可比证据';
   row.append(stars, summary, node('div', hide ? '复核中 · 旧判断已隐藏' : humanLabel(key, item), 'selected'));
