@@ -1,0 +1,106 @@
+{
+  "1311": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "filename_prefix": "character_multiview/candidate",
+      "images": [
+        "1310",
+        0
+      ]
+    }
+  },
+  "1310": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "1309",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "QWEN21_VAE.safetensors"
+    },
+    "_meta": {
+      "title": "VAE"
+    }
+  },
+  "1309": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 402,
+      "steps": 25,
+      "cfg": 4.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0,
+      "model": [
+        "1301",
+        0
+      ],
+      "positive": [
+        "1308",
+        0
+      ],
+      "negative": [
+        "1308",
+        1
+      ],
+      "latent_image": [
+        "1308",
+        2
+      ]
+    }
+  },
+  "1308": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+      "prompt": "",
+      "negative_prompt": "磨皮, 塑料皮肤, 网红脸, 换脸感, 五官变形, 脸型改变, 眼距改变, 鼻子变形, 嘴唇变形, 耳环, 耳坠, 大耳圈, 项链, 吊坠, 项圈, 发饰, 发夹, 发箍, 头饰, 帽子, 兔耳, 眼镜, 墨镜, 头纱, choker, earrings, necklace, hair ornament, headwear, glasses, 多人, 拼图, 网格, 文字, 水印, logo, 卡通, 二次元, 插画, 3d, 模糊, 低清晰度",
+      "resolution": 1024,
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "QWEN21_ENCODER.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "CLIP"
+    }
+  },
+  "1301": {
+    "class_type": "QwenImage21Cache",
+    "inputs": {
+      "device": "auto",
+      "dtype": "default",
+      "model": [
+        "1300",
+        0
+      ]
+    }
+  },
+  "1300": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "QWEN21_UNET.safetensors",
+      "weight_dtype": "default"
+    }
+  }
+}

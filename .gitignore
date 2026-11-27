@@ -1,0 +1,7 @@
+.local/
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite3*
+review-feedback.json
+.DS_Store

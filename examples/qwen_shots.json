@@ -1,0 +1,22 @@
+{
+  "output_prefix": "character_multiview/few_reference",
+  "models": {"unet": "QWEN21_UNET.safetensors", "encoder": "QWEN21_ENCODER.safetensors", "vae": "QWEN21_VAE.safetensors"},
+  "ref_groups": {
+    "identity": ["character/front.jpg", "character/three_quarter.jpg"],
+    "identity_and_pose": ["character/front.jpg", "character/three_quarter.jpg", "guides/stride.png"]
+  },
+  "shots": [
+    {
+      "id": "stride_text",
+      "refs": "identity",
+      "seed": 21584,
+      "prompt": "以 <image1> 的脸和发际线为身份依据，<image2> 核对同一人物的其他角度。写实摄影。全身远景，头和鞋完整，头部约占画面高七分之一。斜前方视图，大步跨出台阶，前腿屈膝，后腿伸开，右臂向一侧展开维持平衡。惊喜露齿笑，深蓝夹克和浅灰长裤。暖灰背景。自然摄影皮肤质感、眼部清楚。免冠、无配饰。单一画面，单一主体，无字。"
+    },
+    {
+      "id": "stride_guided",
+      "refs": "identity_and_pose",
+      "seed": 21584,
+      "prompt": "以 <image1> 的脸和发际线为身份依据，<image2> 核对同一人物的其他角度。写实摄影。<image3> 仅提供关节动作、夸张手臂展开和步幅，画面为最终照片，不绘制骨架，身份来自前两张。全身远景，头和鞋完整，头部约占画面高七分之一。斜前方视图，大步跨出台阶，前腿屈膝，后腿伸开，右臂向一侧展开维持平衡。惊喜露齿笑，深蓝夹克和浅灰长裤。暖灰背景。自然摄影皮肤质感、眼部清楚。免冠、无配饰。单一画面，单一主体，无字。"
+    }
+  ]
+}

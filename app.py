@@ -1,0 +1,201 @@
+"""Local-first review server. Run with Python 3.10 or newer."""
+import argparse
+from contextlib import closing
+import json
+import mimetypes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+from urllib.parse import unquote, urlsplit
+
+WEB = Path(__file__).resolve().parent / 'web'
+SCALE = ['完全不符', '仅少量特征相符', '部分相符，偏差明显', '大致符合，仍有可见偏差', '高度符合，只有轻微偏差', '按现有证据完全符合']
+DIMENSIONS = {
+    'face': ('面部特征', '脸型、眉眼、鼻唇和下颌，相比同角度身份参考。'),
+    'upper_body': ('胸肩与上身比例', '以可见的整体轮廓、肩宽和上身比例为准。'),
+    'waist_hips': ('腰腹与胯部比例', '比较腰线、躯干长度和胯部轮廓。'),
+    'legs': ('腿部比例', '比较腿长、线条和与躯干的比例。'),
+    'pose': ('姿势与动作', '四肢关系、支撑点、手势及朝向。'),
+    'expression': ('表情与视线', '眉眼、嘴形、目光和情绪张力。'),
+    'wardrobe': ('服装与配饰', '衣型、主色、指定配饰或配饰限制。'),
+    'framing': ('视图与取景', '机位、朝向、景别、头脚和规定边界。'),
+    'scene': ('场景与光线', '场景线索、道具、背景及照明。'),
+    'prompt': ('提示词整体一致性', '可见画面是否满足整体要求，综合考虑关键指令。'),
+}
+BODY = {'upper_body', 'waist_hips', 'legs'}
+ID = re.compile(r'[\w.:-]{1,180}', re.UNICODE)
+
+
+class Studio:
+    def __init__(self, project):
+        self.project = project.resolve()
+        data = json.loads((self.project / 'project.json').read_text(encoding='utf-8'))
+        self.title = data.get('title', '角色生成评审台')
+        self.roots = [self.project] + [(self.project / p).resolve() for p in data.get('asset_roots', [])]
+        self.items = {}
+        for item in data['items']:
+            item_id = item['id']
+            if not ID.fullmatch(item_id) or item_id in self.items:
+                raise ValueError(f'Invalid or duplicate item id {item_id!r}')
+            for p in [item['image'], *(r['image'] for r in item.get('references', []))]:
+                self.asset(p)
+            self.items[item_id] = item
+        self.db = self.project / 'reviews.sqlite3'
+        with closing(self.connect()) as conn:
+            conn.executescript('''
+                CREATE TABLE IF NOT EXISTS ratings (
+                    item TEXT, dimension TEXT, score INTEGER, note TEXT NOT NULL, state TEXT NOT NULL,
+                    updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (item, dimension));
+                CREATE TABLE IF NOT EXISTS changes (
+                    id INTEGER PRIMARY KEY, item TEXT, dimension TEXT, score INTEGER, note TEXT,
+                    state TEXT, previous_score INTEGER, previous_note TEXT, previous_state TEXT, automatic TEXT,
+                    updated TEXT DEFAULT CURRENT_TIMESTAMP);
+            ''')
+
+    def connect(self):
+        conn = sqlite3.connect(self.db, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def asset(self, value):
+        path = (self.project / value).resolve()
+        if not any(path.is_relative_to(root) for root in self.roots):
+            raise ValueError('Image path is outside configured roots')
+        if path.suffix.lower() not in {'.jpg', '.jpeg', '.png', '.webp', '.avif'}:
+            raise ValueError('Unsupported image type')
+        return path
+
+    def automatic(self):
+        path = self.project / 'auto.json'
+        return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+
+    def ratings(self):
+        result = {}
+        with closing(self.connect()) as conn:
+            for row in conn.execute('SELECT * FROM ratings'):
+                result.setdefault(row['item'], {})[row['dimension']] = dict(row)
+        return result
+
+    def feedback(self, payload):
+        item, dim = payload['item'], payload['dimension']
+        score, note = payload.get('score'), payload.get('note', '')
+        if item not in self.items or dim not in DIMENSIONS:
+            raise ValueError('Unknown item or dimension')
+        if score is not None and (type(score) is not int or not 0 <= score <= 5):
+            raise ValueError('Rating must be null or an integer from 0 to 5')
+        if not isinstance(note, str) or len(note) > 4000:
+            raise ValueError('Note must be at most 4000 characters')
+        state = payload.get('state', 'rated' if score is not None else 'pending')
+        if state not in {'rated', 'pending', 'not_applicable'} or (state == 'rated') != (score is not None):
+            raise ValueError('Inconsistent rating state')
+        evidence = self.automatic().get(item, {}).get(dim)
+        if 'seen_automatic' in payload and payload['seen_automatic'] != evidence:
+            raise ValueError('自动评分已更新，请刷新页面后复核')
+        with closing(self.connect()) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            previous = conn.execute('SELECT score,note,state FROM ratings WHERE item=? AND dimension=?', (item, dim)).fetchone()
+            conn.execute('''INSERT INTO ratings(item,dimension,score,note,state) VALUES(?,?,?,?,?)
+                     ON CONFLICT(item,dimension) DO UPDATE SET score=excluded.score,note=excluded.note,
+                     state=excluded.state,updated=CURRENT_TIMESTAMP''', (item, dim, score, note, state))
+            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic)
+                            VALUES(?,?,?,?,?,?,?,?,?)''',
+                         (item, dim, score, note, state, *(tuple(previous) if previous else (None, None, None)),
+                          json.dumps(evidence, ensure_ascii=False)))
+
+    def public_items(self):
+        for item in self.items.values():
+            refs = [{k: v for k, v in r.items() if k != 'image'} for r in item.get('references', [])]
+            yield {**{k: v for k, v in item.items() if k not in {'image', 'checks'}}, 'references': refs}
+
+    def export(self):
+        with closing(self.connect()) as conn:
+            history = [dict(row) for row in conn.execute('SELECT * FROM changes ORDER BY id')]
+        for row in history:
+            row['automatic'] = json.loads(row['automatic'])
+        return dict(schema=1, scale=SCALE, dimensions=DIMENSIONS, items=list(self.public_items()),
+                    automatic=self.automatic(), human=self.ratings(), changes=history)
+
+
+def handler(studio):
+    class Handler(BaseHTTPRequestHandler):
+        def send_json(self, data, code=200, download=False):
+            payload = json.dumps(data, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            if download:
+                self.send_header('Content-Disposition', 'attachment; filename="review-feedback.json"')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def file(self, path):
+            with path.open('rb') as stream:
+                self.send_response(200)
+                self.send_header('Content-Type', mimetypes.guess_type(path)[0] or 'application/octet-stream')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'")
+                self.send_header('Content-Length', str(path.stat().st_size))
+                self.end_headers()
+                shutil.copyfileobj(stream, self.wfile)
+
+        def allowed(self):
+            host = self.headers.get('Host', '')
+            if host not in {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}:
+                self.send_error(403)
+                return False
+            return True
+
+        def do_GET(self):
+            if not self.allowed():
+                return
+            parts = unquote(urlsplit(self.path).path).strip('/').split('/')
+            try:
+                if parts == ['api', 'project']:
+                    self.send_json(dict(title=studio.title, items=list(studio.public_items()), dimensions=DIMENSIONS,
+                                        body=sorted(BODY), scale=SCALE, ratings=studio.ratings(), auto=studio.automatic()))
+                elif parts == ['api', 'export']:
+                    self.send_json(studio.export(), download=True)
+                elif len(parts) == 3 and parts[0] == 'media':
+                    item = studio.items[parts[1]]
+                    value = item['image'] if parts[2] == 'output' else item['references'][int(parts[2])]['image']
+                    self.file(studio.asset(value))
+                else:
+                    self.file(WEB / {'': 'index.html', 'app.js': 'app.js', 'style.css': 'style.css'}['/'.join(parts)])
+            except (KeyError, ValueError, IndexError, OSError):
+                self.send_error(404)
+
+        def do_POST(self):
+            if not self.allowed():
+                return
+            origin = self.headers.get('Origin')
+            if self.path != '/api/rating' or (origin and origin != f'http://{self.headers["Host"]}'):
+                self.send_error(403)
+                return
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if self.headers.get_content_type() != 'application/json' or not 0 < size <= 24000:
+                    raise ValueError('Invalid JSON request')
+                studio.feedback(json.loads(self.rfile.read(size)))
+                self.send_json({'saved': True})
+            except (KeyError, ValueError, TypeError) as exc:
+                self.send_json({'error': str(exc)}, 400)
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--project', type=Path, required=True)
+    parser.add_argument('--port', type=int, default=8765)
+    args = parser.parse_args()
+    studio = Studio(args.project)
+    server = ThreadingHTTPServer(('127.0.0.1', args.port), handler(studio))
+    print(f'Open http://127.0.0.1:{server.server_port} · {len(studio.items)} items', flush=True)
+    server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

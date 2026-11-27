@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>角色生成评审台</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<header class="top"><div><p class="eyebrow">REFERENCE REVIEW STUDIO</p><h1 id="title">角色生成评审台</h1></div><a class="export" href="/api/export">导出复核记录 ↓</a></header>
+<main class="desk">
+<aside class="queue" aria-label="样片队列"><h2>样片队列 <span id="count"></span></h2><label for="batch">批次</label><select id="batch"></select><label for="role">角色</label><select id="role"></select><label for="search" class="sr">搜索样片</label><input id="search" type="search" placeholder="搜索姿势、编号、提示词"><div id="items"></div></aside>
+<section class="comparison" aria-label="画面对照"><nav class="nav"><button id="prev" aria-label="上一张">←</button><strong id="position"></strong><button id="next" aria-label="下一张">→</button></nav><h2 id="shot"></h2><div id="proof"></div><details id="prompt-box" open><summary>生成指令</summary><p id="prompt"></p></details></section>
+<section class="review" aria-label="维度评分"><header><h2>逐维度复核</h2><p id="save-status" role="status">选择样片开始复核</p></header><details class="scale" open><summary>0–5 星评分标尺</summary><ol id="scale" start="0"></ol></details><div id="ratings"></div></section>
+</main>
+<dialog id="zoom"><form method="dialog"><button aria-label="关闭大图">关闭 ×</button></form><img id="zoom-img" alt="放大的对照图片"></dialog>
+</body></html>
