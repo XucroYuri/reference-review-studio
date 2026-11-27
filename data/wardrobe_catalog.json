@@ -1,0 +1,774 @@
+{
+  "schema": 1,
+  "note": "Adult, non-exposed everyday or stylised wardrobes. Descriptions use tailoring, fabric and colour rather than body exposure.",
+  "palettes": {
+    "warm_ivory": [
+      "象牙白",
+      "暖米色",
+      "浅驼"
+    ],
+    "deep_jewel": [
+      "墨绿",
+      "酒红",
+      "藏青"
+    ],
+    "soft_rose": [
+      "雾粉",
+      "豆沙红",
+      "奶油白"
+    ],
+    "graphite": [
+      "炭灰",
+      "银灰",
+      "黑色"
+    ],
+    "earth": [
+      "燕麦",
+      "焦糖",
+      "深棕"
+    ]
+  },
+  "looks": [
+    {
+      "id": "knit_dress",
+      "label": "修身针织连衣裙 · 都市优雅",
+      "category": "都市",
+      "gender": "feminine",
+      "items": {
+        "main": "细针织修身连衣裙，及膝长度，圆领或方领",
+        "outer": "同色系短开衫"
+      },
+      "fabric": "细腻针织，垂坠自然",
+      "details": "收腰剪裁，领口平整",
+      "accessories": "细小金属耳钉，细皮带手袋",
+      "shoes": "低跟单鞋",
+      "palettes": [
+        "warm_ivory",
+        "soft_rose"
+      ],
+      "visible": {
+        "close": [
+          "领口剪裁",
+          "针织纹理",
+          "耳饰"
+        ],
+        "upper": [
+          "肩线",
+          "针织袖型",
+          "领口"
+        ],
+        "medium": [
+          "收腰剪裁",
+          "裙摆起势",
+          "薄针织垂坠"
+        ],
+        "full": [
+          "及膝裙长",
+          "整体轮廓",
+          "低跟单鞋"
+        ]
+      }
+    },
+    {
+      "id": "silk_blouse_skirt",
+      "label": "真丝衬衫高腰半裙 · 知性",
+      "category": "职业",
+      "gender": "feminine",
+      "items": {
+        "main": "真丝质衬衫，蝴蝶结系带或小立领",
+        "bottom": "高腰A字中长半裙"
+      },
+      "fabric": "真丝微光泽，裙料有垂感",
+      "details": "上衣塞入腰头，比例清爽",
+      "accessories": "细链项链，结构手袋",
+      "shoes": "尖头中跟鞋",
+      "palettes": [
+        "deep_jewel",
+        "graphite"
+      ],
+      "visible": {
+        "close": [
+          "丝质光泽",
+          "领结细节",
+          "项链"
+        ],
+        "upper": [
+          "肩线",
+          "衬衫袖型",
+          "领口"
+        ],
+        "medium": [
+          "高腰位置",
+          "A字轮廓",
+          "腰头细节"
+        ],
+        "full": [
+          "中长裙长",
+          "鞋型",
+          "整体比例"
+        ]
+      }
+    },
+    {
+      "id": "trench_jeans",
+      "label": "卡其风衣高腰直筒裤 · 法式通勤",
+      "category": "法式",
+      "gender": "feminine",
+      "items": {
+        "outer": "卡其色短风衣",
+        "main": "细条纹针织衫",
+        "bottom": "高腰直筒长裤"
+      },
+      "fabric": "棉质风衣面料，针织柔软",
+      "details": "风衣腰带打结，裤线利落",
+      "accessories": "丝巾，手表",
+      "shoes": "乐福鞋",
+      "palettes": [
+        "earth",
+        "graphite"
+      ],
+      "visible": {
+        "close": [
+          "丝巾结",
+          "针织领口",
+          "风衣领"
+        ],
+        "upper": [
+          "肩线",
+          "风衣肩章",
+          "袖口"
+        ],
+        "medium": [
+          "风衣束腰",
+          "针织下摆",
+          "腰线"
+        ],
+        "full": [
+          "风衣长度",
+          "直筒裤型",
+          "乐福鞋"
+        ]
+      }
+    },
+    {
+      "id": "qipao_modern",
+      "label": "改良旗袍 · 东方线条",
+      "category": "民族",
+      "gender": "feminine",
+      "items": {
+        "main": "改良旗袍式连衣裙，小腿长度，立领盘扣",
+        "outer": "短款薄呢外套"
+      },
+      "fabric": "哑光缎面或提花织物",
+      "details": "开衩克制，滚边细窄",
+      "accessories": "珍珠耳饰，小手袋",
+      "shoes": "低跟玛丽珍鞋",
+      "palettes": [
+        "deep_jewel",
+        "soft_rose"
+      ],
+      "visible": {
+        "close": [
+          "立领",
+          "盘扣",
+          "耳饰"
+        ],
+        "upper": [
+          "肩线",
+          "斜襟",
+          "立领"
+        ],
+        "medium": [
+          "收腰",
+          "提花纹理",
+          "滚边"
+        ],
+        "full": [
+          "小腿长度",
+          "开衩位置",
+          "鞋型"
+        ]
+      }
+    },
+    {
+      "id": "linen_hanfu",
+      "label": "棉麻汉元素上衣长裙 · 森系",
+      "category": "民族",
+      "gender": "feminine",
+      "items": {
+        "main": "交领棉麻上衣，细带收束",
+        "bottom": "及踝长裙"
+      },
+      "fabric": "棉麻混纺，有自然褶皱",
+      "details": "层叠衣缘，系带平结",
+      "accessories": "木质耳饰，布质发带",
+      "shoes": "布面平底鞋",
+      "palettes": [
+        "earth",
+        "warm_ivory"
+      ],
+      "visible": {
+        "close": [
+          "交领",
+          "棉麻纹理",
+          "发带"
+        ],
+        "upper": [
+          "肩线",
+          "衣缘层叠",
+          "系带"
+        ],
+        "medium": [
+          "衣带收束",
+          "长裙拼接",
+          "纹理"
+        ],
+        "full": [
+          "及踝裙长",
+          "层叠轮廓",
+          "布鞋"
+        ]
+      }
+    },
+    {
+      "id": "tennis_skirt",
+      "label": "针织上衣百褶网球裙 · 运动优雅",
+      "category": "运动",
+      "gender": "feminine",
+      "items": {
+        "main": "贴领短袖针织上衣",
+        "bottom": "高腰百褶短裙"
+      },
+      "fabric": "吸湿针织，裙料有挺度",
+      "details": "上衣短而不露腰，褶裥整齐",
+      "accessories": "运动腕表",
+      "shoes": "白色运动鞋",
+      "palettes": [
+        "soft_rose",
+        "warm_ivory"
+      ],
+      "visible": {
+        "close": [
+          "针织领口",
+          "袖口",
+          "腕表"
+        ],
+        "upper": [
+          "肩线",
+          "短袖剪裁",
+          "领口"
+        ],
+        "medium": [
+          "高腰头",
+          "百褶起势",
+          "针织下摆"
+        ],
+        "full": [
+          "裙长",
+          "裙褶",
+          "运动鞋"
+        ]
+      }
+    },
+    {
+      "id": "denim_casual",
+      "label": "牛仔外套碎花裙 · 周末休闲",
+      "category": "休闲",
+      "gender": "feminine",
+      "items": {
+        "outer": "浅色牛仔短外套",
+        "main": "碎花雪纺连衣裙，中长"
+      },
+      "fabric": "水洗牛仔，雪纺轻盈",
+      "details": "外套敞开，裙摆自然",
+      "accessories": "帆布包，细发夹",
+      "shoes": "白色帆布鞋",
+      "palettes": [
+        "soft_rose",
+        "warm_ivory"
+      ],
+      "visible": {
+        "close": [
+          "牛仔领口",
+          "雪纺领",
+          "发夹"
+        ],
+        "upper": [
+          "牛仔肩线",
+          "袖长",
+          "内搭领口"
+        ],
+        "medium": [
+          "外套长度",
+          "裙装腰线",
+          "雪纺褶"
+        ],
+        "full": [
+          "裙长",
+          "牛仔轮廓",
+          "帆布鞋"
+        ]
+      }
+    },
+    {
+      "id": "suit_dress",
+      "label": "收腰西装裙 · 利落职业",
+      "category": "职业",
+      "gender": "feminine",
+      "items": {
+        "main": "收腰西装式连衣裙，膝上长度",
+        "outer": "同色短西装外套"
+      },
+      "fabric": "精纺羊毛混纺，版型干净",
+      "details": "单排扣，翻领挺括",
+      "accessories": "极简耳钉，方形手袋",
+      "shoes": "低跟尖头鞋",
+      "palettes": [
+        "graphite",
+        "deep_jewel"
+      ],
+      "visible": {
+        "close": [
+          "翻领",
+          "扣位",
+          "耳饰"
+        ],
+        "upper": [
+          "肩线",
+          "翻领",
+          "袖长"
+        ],
+        "medium": [
+          "收腰",
+          "扣位走向",
+          "裙型"
+        ],
+        "full": [
+          "膝上裙长",
+          "整体剪裁",
+          "鞋型"
+        ]
+      }
+    },
+    {
+      "id": "evening_slip",
+      "label": "丝绒吊带长裙与披肩 · 轻礼服",
+      "category": "礼服",
+      "gender": "feminine",
+      "items": {
+        "main": "丝绒吊带长裙，配同色薄披肩",
+        "outer": "薄披肩"
+      },
+      "fabric": "丝绒哑光，披肩轻薄",
+      "details": "领口克制，剪裁贴合身形",
+      "accessories": "珍珠项链，手拿包",
+      "shoes": "细带中跟鞋",
+      "palettes": [
+        "deep_jewel",
+        "graphite"
+      ],
+      "visible": {
+        "close": [
+          "颈部线条",
+          "披肩褶",
+          "珍珠项链"
+        ],
+        "upper": [
+          "肩线",
+          "吊带宽度",
+          "披肩"
+        ],
+        "medium": [
+          "贴合剪裁",
+          "腰线",
+          "丝绒质感"
+        ],
+        "full": [
+          "及踝长裙",
+          "披肩垂坠",
+          "中跟鞋"
+        ]
+      }
+    },
+    {
+      "id": "boho_dress",
+      "label": "波西米亚长裙 · 度假",
+      "category": "民族",
+      "gender": "feminine",
+      "items": {
+        "main": "印花棉长裙，宽袖口，腰部系带"
+      },
+      "fabric": "轻薄棉布，印花手工感",
+      "details": "层叠裙摆，腰部软系带",
+      "accessories": "编绳手镯，宽檐帽",
+      "shoes": "皮质凉鞋",
+      "palettes": [
+        "earth",
+        "soft_rose"
+      ],
+      "visible": {
+        "close": [
+          "宽领",
+          "印花细节",
+          "编绳手镯"
+        ],
+        "upper": [
+          "宽袖",
+          "肩线",
+          "领口"
+        ],
+        "medium": [
+          "腰部系带",
+          "印花走向",
+          "褶裥"
+        ],
+        "full": [
+          "长裙层叠",
+          "凉鞋",
+          "整体飘逸感"
+        ]
+      }
+    },
+    {
+      "id": "cardigan_pleats",
+      "label": "羊绒开衫百褶长裙 · 温柔日常",
+      "category": "休闲",
+      "gender": "feminine",
+      "items": {
+        "outer": "浅色羊绒开衫",
+        "main": "细针织背心",
+        "bottom": "高腰百褶中长裙"
+      },
+      "fabric": "羊绒柔软，百褶有垂感",
+      "details": "开衫只扣一粒，比例清爽",
+      "accessories": "细项链，布质托特包",
+      "shoes": "平底单鞋",
+      "palettes": [
+        "warm_ivory",
+        "soft_rose"
+      ],
+      "visible": {
+        "close": [
+          "羊绒领口",
+          "细项链",
+          "针织纹理"
+        ],
+        "upper": [
+          "开衫肩线",
+          "袖型",
+          "内搭领口"
+        ],
+        "medium": [
+          "开衫长度",
+          "百褶起势",
+          "腰线"
+        ],
+        "full": [
+          "中长裙长",
+          "开衫轮廓",
+          "平底鞋"
+        ]
+      }
+    },
+    {
+      "id": "turtleneck_wool",
+      "label": "高领毛衣直筒长裤 · 秋冬",
+      "category": "秋冬",
+      "gender": "feminine",
+      "items": {
+        "main": "高领细羊毛毛衣",
+        "bottom": "高腰直筒羊毛长裤"
+      },
+      "fabric": "细羊毛，表面柔雾",
+      "details": "高领贴合颈部，裤线笔直",
+      "accessories": "金属手表，皮质腰带",
+      "shoes": "短靴",
+      "palettes": [
+        "graphite",
+        "earth"
+      ],
+      "visible": {
+        "close": [
+          "高领",
+          "肩颈线条",
+          "毛衣纹理"
+        ],
+        "upper": [
+          "肩线",
+          "袖型",
+          "高领"
+        ],
+        "medium": [
+          "腰带",
+          "裤腰",
+          "毛衣下摆"
+        ],
+        "full": [
+          "裤型",
+          "短靴",
+          "整体比例"
+        ]
+      }
+    },
+    {
+      "id": "masculine_shirt",
+      "label": "中性衬衫长裤 · 对照",
+      "category": "对照",
+      "gender": "neutral",
+      "items": {
+        "main": "宽松衬衫",
+        "bottom": "直筒长裤"
+      },
+      "fabric": "棉质衬衫",
+      "details": "基础版型",
+      "accessories": "腕表",
+      "shoes": "乐福鞋",
+      "palettes": [
+        "graphite",
+        "warm_ivory"
+      ],
+      "visible": {
+        "close": [
+          "衣领",
+          "领口开合"
+        ],
+        "upper": [
+          "肩线",
+          "袖型",
+          "衣领"
+        ],
+        "medium": [
+          "下摆",
+          "腰头",
+          "裤线"
+        ],
+        "full": [
+          "裤长",
+          "鞋型",
+          "整体轮廓"
+        ]
+      }
+    },
+    {
+      "id": "yukata_summer",
+      "label": "夏季浴衣 · 和风",
+      "category": "民族",
+      "gender": "feminine",
+      "items": {
+        "main": "棉质浴衣，宽袖，腰带系成平整结"
+      },
+      "fabric": "轻薄棉布，印有淡雅纹样",
+      "details": "领口交叠整齐，腰带位置偏高",
+      "accessories": "木质发簪，布质手袋",
+      "shoes": "木屐",
+      "palettes": "soft_rose",
+      "visible": {
+        "close": [
+          "领口",
+          "面料",
+          "配饰"
+        ],
+        "upper": [
+          "肩线",
+          "袖型",
+          "领口"
+        ],
+        "medium": [
+          "腰线",
+          "剪裁",
+          "下摆"
+        ],
+        "full": [
+          "裙长或裤长",
+          "鞋型",
+          "整体轮廓"
+        ]
+      }
+    },
+    {
+      "id": "hanbok_daily",
+      "label": "日常韩服改良 · 清雅",
+      "category": "民族",
+      "gender": "feminine",
+      "items": {
+        "main": "短款上衣配高腰长裙，系带结",
+        "outer": "薄开衫"
+      },
+      "fabric": "柔软棉麻",
+      "details": "上衣线条利落，裙摆自然展开",
+      "accessories": "细发带，小布包",
+      "shoes": "平底缎面鞋",
+      "palettes": "warm_ivory",
+      "visible": {
+        "close": [
+          "领口",
+          "面料",
+          "配饰"
+        ],
+        "upper": [
+          "肩线",
+          "袖型",
+          "领口"
+        ],
+        "medium": [
+          "腰线",
+          "剪裁",
+          "下摆"
+        ],
+        "full": [
+          "裙长或裤长",
+          "鞋型",
+          "整体轮廓"
+        ]
+      }
+    },
+    {
+      "id": "sari_modern",
+      "label": "纱丽造型 · 南亚",
+      "category": "民族",
+      "gender": "feminine",
+      "items": {
+        "main": "轻质纱丽披挂于修身素色上衣外，长裙"
+      },
+      "fabric": "轻盈雪纺，边缘有细窄滚边",
+      "details": "披挂层次清晰，配色克制",
+      "accessories": "细手镯，小耳坠",
+      "shoes": "平底凉鞋",
+      "palettes": "deep_jewel",
+      "visible": {
+        "close": [
+          "领口",
+          "面料",
+          "配饰"
+        ],
+        "upper": [
+          "肩线",
+          "袖型",
+          "领口"
+        ],
+        "medium": [
+          "腰线",
+          "剪裁",
+          "下摆"
+        ],
+        "full": [
+          "裙长或裤长",
+          "鞋型",
+          "整体轮廓"
+        ]
+      }
+    },
+    {
+      "id": "florist_apron",
+      "label": "花艺师 · 围裙与衬衫",
+      "category": "职业",
+      "gender": "feminine",
+      "items": {
+        "main": "棉质衬衫",
+        "outer": "亚麻围裙"
+      },
+      "fabric": "亚麻与棉，布料有自然褶皱",
+      "details": "袖子挽起，围裙系带利落",
+      "accessories": "工牌或胸针，剪刀工具袋",
+      "shoes": "工作短靴",
+      "palettes": "earth",
+      "visible": {
+        "close": [
+          "领口",
+          "面料",
+          "配饰"
+        ],
+        "upper": [
+          "肩线",
+          "袖型",
+          "领口"
+        ],
+        "medium": [
+          "腰线",
+          "剪裁",
+          "下摆"
+        ],
+        "full": [
+          "裙长或裤长",
+          "鞋型",
+          "整体轮廓"
+        ]
+      }
+    },
+    {
+      "id": "photographer_vest",
+      "label": "摄影师 · 机能马甲",
+      "category": "职业",
+      "gender": "feminine",
+      "items": {
+        "main": "修身长袖针织衫",
+        "outer": "多口袋机能马甲"
+      },
+      "fabric": "机能面料与针织",
+      "details": "马甲版型利落，口袋平整",
+      "accessories": "相机背带，腕表",
+      "shoes": "低帮靴",
+      "palettes": "graphite",
+      "visible": {
+        "close": [
+          "领口",
+          "面料",
+          "配饰"
+        ],
+        "upper": [
+          "肩线",
+          "袖型",
+          "领口"
+        ],
+        "medium": [
+          "腰线",
+          "剪裁",
+          "下摆"
+        ],
+        "full": [
+          "裙长或裤长",
+          "鞋型",
+          "整体轮廓"
+        ]
+      }
+    },
+    {
+      "id": "barista_shirt",
+      "label": "咖啡师 · 衬衫与半裙",
+      "category": "职业",
+      "gender": "feminine",
+      "items": {
+        "main": "挺括棉衬衫",
+        "bottom": "高腰A字半裙",
+        "outer": "帆布围裙"
+      },
+      "fabric": "棉质挺括",
+      "details": "衣摆塞入腰头，围裙系带整洁",
+      "accessories": "工牌，布质发圈",
+      "shoes": "平底防滑鞋",
+      "palettes": "warm_ivory",
+      "visible": {
+        "close": [
+          "领口",
+          "面料",
+          "配饰"
+        ],
+        "upper": [
+          "肩线",
+          "袖型",
+          "领口"
+        ],
+        "medium": [
+          "腰线",
+          "剪裁",
+          "下摆"
+        ],
+        "full": [
+          "裙长或裤长",
+          "鞋型",
+          "整体轮廓"
+        ]
+      }
+    }
+  ]
+}

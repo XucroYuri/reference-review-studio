@@ -48,6 +48,10 @@ python app.py --project .local/review
 
 The importer uses the matching `SaveImage` graph branch when identifiable. Dynamic references and ambiguous multi-prompt graphs can be attached in the manifest. Use image crops, not filesystem-specific workflow paths, as the review evidence.
 
+## Body and proportion fidelity
+
+Face-only references tend to average body proportions. A local multimodal embedding model can map each character's full-body photos to a fuzzy body profile, inject framing-aware body clauses, and audit whether pose guides leak their own body. See [body and proportion fidelity](docs/body.md); the tools are `tools/body_profile.py`, `tools/body_prompt.py` and `tools/body_consistency.py`.
+
 ## Optional local AI scoring
 
 Use a locally installed **multimodal EmbeddingGemma 2** checkpoint, not a text-only embedding checkpoint. The scorer uses `sentence-transformers`, PyTorch, NumPy and Pillow. Install versions supported by your checkpoint and platform, then run:
