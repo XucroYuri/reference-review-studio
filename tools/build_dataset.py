@@ -78,8 +78,12 @@ def load_project(project):
     ratings = {}
     if db_path.is_file():
         with sqlite3.connect(db_path) as conn:
-            for row in conn.execute('SELECT item,dimension,score,note,state FROM ratings'):
-                ratings.setdefault(row[0], {})[row[1]] = dict(score=row[2], note=row[3], state=row[4])
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(ratings)')}
+            reviewer = ',reviewer' if 'reviewer' in columns else ''
+            for row in conn.execute('SELECT item,dimension,score,note,state' + reviewer + ' FROM ratings'):
+                ratings.setdefault(row[0], {})[row[1]] = dict(
+                    score=row[2], note=row[3], state=row[4],
+                    reviewer=row[5] if reviewer else '')
     return root, data, auto, ratings
 
 
@@ -120,6 +124,7 @@ def generated(project, settings, skipped):
                             ('seed', 'image_sha256', 'workflow_sha256', 'models', 'framing', 'applicability',
                              'batch', 'title', 'prompt', 'references') if item.get(key) not in (None, '', [])},
                 gate=dict(likeness=likeness['score'] if likeness else None,
+                          reviewer=(likeness or {}).get('reviewer') or '',
                           scores={key: decisions[key]['score'] for key in min_scores if key in decisions})))
     return samples
 

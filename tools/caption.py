@@ -28,6 +28,14 @@ def wardrobe_from_prompt(prompt):
     return clean(found.group(1)) if found else ''
 
 
+def compact(parts):
+    """Drop a part that only repeats a longer part (e.g. wardrobe vs a title that already names it)."""
+    cores = [part[1:] if part.startswith('穿') else part for part in parts]
+    return [part for index, part in enumerate(parts)
+            if not any(other != index and cores[index] and cores[other] and cores[index] in cores[other]
+                       for other in range(len(parts)))]
+
+
 def structured(item, limit=400):
     """A deterministic caption: role, framing, pose, expression, wardrobe and scene."""
     parts = []
@@ -54,7 +62,7 @@ def structured(item, limit=400):
         wardrobe = wardrobe_from_prompt(item.get('prompt'))
         if wardrobe and wardrobe not in parts:
             parts.append('穿' + wardrobe)
-    text = '。'.join(parts)
+    text = '。'.join(compact(parts))
     return text[:limit].strip(' 。')
 
 

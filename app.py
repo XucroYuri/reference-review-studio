@@ -64,6 +64,10 @@ class Studio:
                     state TEXT, previous_score INTEGER, previous_note TEXT, previous_state TEXT, automatic TEXT,
                     updated TEXT DEFAULT CURRENT_TIMESTAMP);
             ''')
+            for table in ('ratings', 'changes'):
+                columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
+                if 'reviewer' not in columns:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN reviewer TEXT NOT NULL DEFAULT ''")
 
     def connect(self):
         conn = sqlite3.connect(self.db, timeout=10)
@@ -106,6 +110,9 @@ class Studio:
             raise ValueError('Rating must be null or an integer from 0 to 5')
         if not isinstance(note, str) or len(note) > 4000:
             raise ValueError('Note must be at most 4000 characters')
+        reviewer = payload.get('reviewer', '')
+        if not isinstance(reviewer, str) or len(reviewer) > 40:
+            raise ValueError('Reviewer must be at most 40 characters')
         state = payload.get('state', 'rated' if score is not None else 'pending')
         if state not in {'rated', 'pending', 'not_applicable'} or (state == 'rated') != (score is not None):
             raise ValueError('Inconsistent rating state')
@@ -122,19 +129,23 @@ class Studio:
         with closing(self.connect()) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             previous = conn.execute('SELECT score,note,state FROM ratings WHERE item=? AND dimension=?', (item, dim)).fetchone()
-            conn.execute('''INSERT INTO ratings(item,dimension,score,note,state) VALUES(?,?,?,?,?)
+            conn.execute('''INSERT INTO ratings(item,dimension,score,note,state,reviewer) VALUES(?,?,?,?,?,?)
                      ON CONFLICT(item,dimension) DO UPDATE SET score=excluded.score,note=excluded.note,
-                     state=excluded.state,updated=CURRENT_TIMESTAMP''', (item, dim, score, note, state))
-            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic)
-                            VALUES(?,?,?,?,?,?,?,?,?)''',
+                     state=excluded.state,reviewer=excluded.reviewer,updated=CURRENT_TIMESTAMP''',
+                         (item, dim, score, note, state, reviewer))
+            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic,reviewer)
+                            VALUES(?,?,?,?,?,?,?,?,?,?)''',
                          (item, dim, score, note, state, *(tuple(previous) if previous else (None, None, None)),
-                          json.dumps(evidence, ensure_ascii=False)))
+                          json.dumps(evidence, ensure_ascii=False), reviewer))
 
     def undo(self, payload):
         """Revert one dimension to the value recorded before its latest change."""
         item, dim = payload['item'], payload['dimension']
         if item not in self.items or (dim not in DIMENSIONS and dim != LIKENESS):
             raise ValueError('Unknown item or dimension')
+        reviewer = payload.get('reviewer', '')
+        if not isinstance(reviewer, str) or len(reviewer) > 40:
+            raise ValueError('Reviewer must be at most 40 characters')
         evidence = self.automatic().get(item, {}).get(dim)
         if dim == LIKENESS:
             evidence = payload.get('seen_automatic', self.automatic().get(item, {}))
@@ -155,14 +166,14 @@ class Studio:
             else:
                 restored = dict(score=last['previous_score'], note=last['previous_note'] or '',
                                 state=last['previous_state'] or 'pending')
-                conn.execute('''UPDATE ratings SET score=?,note=?,state=?,updated=CURRENT_TIMESTAMP
+                conn.execute('''UPDATE ratings SET score=?,note=?,state=?,reviewer=?,updated=CURRENT_TIMESTAMP
                                 WHERE item=? AND dimension=?''', (restored['score'], restored['note'],
-                                                                  restored['state'], item, dim))
-            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic)
-                            VALUES(?,?,?,?,?,?,?,?,?)''',
+                                                                  restored['state'], reviewer, item, dim))
+            conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic,reviewer)
+                            VALUES(?,?,?,?,?,?,?,?,?,?)''',
                          (item, dim, restored['score'], restored['note'], restored['state'],
                           current['score'], current['note'], current['state'],
-                          json.dumps(evidence, ensure_ascii=False)))
+                          json.dumps(evidence, ensure_ascii=False), reviewer))
         return dict(item=item, dimension=dim, **restored)
 
     def progress(self):

@@ -81,21 +81,16 @@ A manifest record:
 }
 ```
 
-Real samples carry the album manifest fields as provenance (`source`, `album`, `crop`, `source_sha256`, `width`, `height`, `reason`, `override`) and `gate.source_sha256` records the original photo hash. `origin` always points at the input file the copy came from; it is not portable across machines, so use `sha256` as the durable identity.
+`gate.reviewer` records the optional operator name stored with the approving likeness decision; `gate.scores` keeps the human star floor values. Real samples carry the album manifest fields as provenance (`source`, `album`, `crop`, `source_sha256`, `width`, `height`, `reason`, `override`) and `gate.source_sha256` records the original photo hash. `origin` always points at the input file the copy came from; it is not portable across machines, so use `sha256` as the durable identity.
 
 ## Verify before training
 
 ```sh
 python tools/build_dataset.py --spec .local/dataset-spec.json
-python - <<'PY'
-import json, hashlib
-from pathlib import Path
-out = Path('.local/datasets/anran-v1')
-rows = [json.loads(line) for line in (out / 'manifest.jsonl').read_text().splitlines()]
-assert all(hashlib.sha256((out / row['path']).read_bytes()).hexdigest() == row['sha256'] for row in rows)
-print(out.parts[-1], len(rows), {row['split'] for row in rows})
-PY
+python tools/verify_dataset.py .local/datasets/anran-v1 --json .local/verify.json
 ```
+
+`tools/verify_dataset.py` recomputes every sha256 and byte count, checks that each manifest row has a file, that IDs are unique and content is not duplicated, that a group never appears in both splits, that `lists/train.txt` and `lists/val.txt` match the manifest, that captions have their sidecar file, and that `summary.json` agrees with the actual counts. It exits non-zero on errors and reports an empty validation split as a warning, not a pass.
 
 Check `summary.json`: `counts`, `skipped_reasons`, `split.val_groups` and `split.note`. A single group cannot produce a validation set — the builder says so instead of silently choosing random samples. Add a second album or batch before training anything you intend to validate.
 

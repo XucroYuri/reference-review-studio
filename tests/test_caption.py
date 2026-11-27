@@ -31,6 +31,11 @@ class CaptionTests(unittest.TestCase):
         self.assertNotIn('身份参考', structured(item))
         self.assertNotIn('保持同一人物', structured(item))
 
+    def test_repeated_title_and_wardrobe_collapse(self):
+        item = dict(role='虚构角色', title='绿色上衣 · 微笑',
+                    checks={'wardrobe': {'target': '绿色上衣'}})
+        self.assertEqual(structured(item), '虚构角色。绿色上衣 · 微笑')
+
     def test_long_items_are_truncated(self):
         item = dict(role='角色', framing='full', checks={'scene': {'target': '景' * 500}})
         self.assertLessEqual(len(structured(item)), 400)

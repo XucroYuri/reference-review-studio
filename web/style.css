@@ -4,3 +4,4 @@
 
 .progress{float:right;font-weight:400;color:var(--muted);font-size:11px}.review-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0 2px}.review-tools button{font-size:11px;padding:3px 8px}.review-tools .toggle{display:inline-flex;gap:4px;align-items:center;font-size:11px;color:var(--muted)}.review-tools .toggle input{margin:0}.keys{font-size:10px;color:var(--muted);line-height:1.6}.keys kbd,.review-tools kbd{border:1px solid var(--line);border-radius:3px;padding:0 3px;background:var(--white);font-size:10px;color:var(--muted)}.dimension.not-applicable{border-left:3px solid var(--amber);padding-left:8px}.dimension.not-applicable .stars button:not([data-score="0"]){opacity:.75}@media(max-width:570px){.keys{display:none}.progress{float:none;display:inline;margin-left:6px}}
 .coverage{margin:4px 0 2px;font-size:10px;color:var(--muted);line-height:1.5}
+.review-tools .reviewer input{width:8em;padding:2px 4px;font-size:11px}

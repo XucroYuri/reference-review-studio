@@ -80,6 +80,36 @@ class ReviewTests(unittest.TestCase):
         export = self.studio.export()
         self.assertEqual(export['coverage']['dimensions']['expression']['scored'], 1)
 
+    def test_reviewer_is_stored_validated_and_exported(self):
+        self.studio.feedback(dict(item='sample', dimension='pose', score=3, reviewer='小林'))
+        self.assertEqual(self.studio.ratings()['sample']['pose']['reviewer'], '小林')
+        export = self.studio.export()
+        self.assertEqual(export['human']['sample']['pose']['reviewer'], '小林')
+        self.assertEqual(export['changes'][0]['reviewer'], '小林')
+        self.studio.undo(dict(item='sample', dimension='pose', reviewer='小林'))
+        self.assertEqual(self.studio.export()['changes'][-1]['reviewer'], '小林')
+        for bad in (5, 'x' * 41):
+            with self.assertRaises(ValueError):
+                self.studio.feedback(dict(item='sample', dimension='pose', score=2, reviewer=bad))
+
+    def test_old_database_gets_reviewer_columns(self):
+        import sqlite3
+        root = self.root
+        with sqlite3.connect(root / 'reviews.sqlite3') as conn:
+            conn.executescript('''
+                DROP TABLE IF EXISTS ratings; DROP TABLE IF EXISTS changes;
+                CREATE TABLE ratings (item TEXT, dimension TEXT, score INTEGER, note TEXT NOT NULL,
+                    state TEXT NOT NULL, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (item, dimension));
+                CREATE TABLE changes (id INTEGER PRIMARY KEY, item TEXT, dimension TEXT, score INTEGER, note TEXT,
+                    state TEXT, previous_score INTEGER, previous_note TEXT, previous_state TEXT, automatic TEXT,
+                    updated TEXT DEFAULT CURRENT_TIMESTAMP);
+            ''')
+            conn.execute("INSERT INTO ratings(item,dimension,score,note,state) VALUES('sample','pose',2,'','rated')")
+        self.studio = Studio(root)
+        self.assertEqual(self.studio.ratings()['sample']['pose']['reviewer'], '')
+        self.studio.feedback(dict(item='sample', dimension='pose', score=4, reviewer='评审'))
+        self.assertEqual(self.studio.ratings()['sample']['pose']['reviewer'], '评审')
+
     def test_progress_counts_judged_items_per_batch(self):
         self.studio.feedback(dict(item='sample', dimension='likeness', score=1, seen_automatic={}))
         progress = self.studio.progress()

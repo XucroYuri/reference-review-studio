@@ -67,7 +67,7 @@ Review decisions and album exports are not yet a dataset. `tools/build_dataset.p
 python tools/build_dataset.py --spec .local/dataset-spec.json
 ```
 
-See [assemble a training dataset](docs/dataset.md) for the spec, output layout and verification.
+See [assemble a training dataset](docs/dataset.md) for the spec and output layout, and run `python tools/verify_dataset.py <dataset-dir>` before training.
 
 ## Body and proportion fidelity
 

@@ -108,6 +108,7 @@ class DatasetTests(unittest.TestCase):
         generated = by_id['gen:gen_a']
         self.assertEqual(generated['caption'], '绿色上衣 · 微笑')
         self.assertEqual(generated['gate']['scores'], {'artifacts': 5})
+        self.assertIn('reviewer', generated['gate'])
         self.assertEqual(generated['provenance']['batch'], 'demo')
         self.assertEqual(generated['provenance']['seed'], 42)
         self.assertEqual(generated['provenance']['workflow_sha256'], 'd' * 64)

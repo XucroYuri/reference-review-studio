@@ -56,7 +56,7 @@ Existing validated face signals can be imported separately in `auto.json`. The s
 
 Use the separate overall judgment `像` (yes) or `不像` (no) for any sample. Base it on your mental picture of the character and the visual impression you want for the dataset. `待判断` leaves it open. A likeness decision can be saved without any star ratings or AI outputs, and does not change their values. Add an optional reason such as overall facial impression, apparent age, style, silhouette, or aesthetics.
 
-The export stores the independent decision under `likeness`, its revisions under `likeness_changes`, and the AI evidence displayed when the decision was made. The summary highlights human/AI disagreements using an exploratory three-star face threshold. Review those cases against the notes and visual evidence before making a pipeline change.
+Every write also carries the optional operator name from the desk's `评审人` field (empty means anonymous). `ratings` rows and `changes` rows store it, and the export exposes it, so a later agreement report can group by reviewer. The export stores the independent decision under `likeness`, its revisions under `likeness_changes`, and the AI evidence displayed when the decision was made. The summary highlights human/AI disagreements using an exploratory three-star face threshold. Review those cases against the notes and visual evidence before making a pipeline change.
 
 ## Use human feedback to calibrate
 

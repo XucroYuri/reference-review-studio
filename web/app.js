@@ -11,6 +11,7 @@ const autoAdvance = () => $('auto-advance').checked;
 const media = (item, slot) => `/media/${encodeURIComponent(item.id)}/${slot}`;
 const thumb = item => `/thumb/${encodeURIComponent(item.id)}/output`;
 const status = text => { $('save-status').textContent = text; };
+const reviewerName = () => $('reviewer').value.trim();
 function button(text, action, selected) {
   const b = node('button', text);
   b.type = 'button';
@@ -131,7 +132,7 @@ function save(item, dim, score, state, note) {
   if (active === item) { if (dim === 'likeness') paintLikeness(item); else paintRow(item, dim); }
   inflight += 1;
   status(`保存中 · ${inflight} 项待写入`);
-  const payload = {item: item.id, dimension: dim, score, note, state,
+  const payload = {item: item.id, dimension: dim, score, note, state, reviewer: reviewerName(),
     seen_automatic: dim === 'likeness' ? (project.auto[item.id] || {}) : (project.auto[item.id]?.[dim] ?? null)};
   const run = enqueue(`${item.id}|${dim}`, () => persist(payload));
   run.then(() => {
@@ -309,7 +310,7 @@ function markInapplicable(scope = active) {
 function undo() {
   const last = lastEdits.pop();
   if (!last) { status('没有可撤销的操作'); return; }
-  const body = {item: last.item.id, dimension: last.dim,
+  const body = {item: last.item.id, dimension: last.dim, reviewer: reviewerName(),
     seen_automatic: last.dim === 'likeness' ? (project.auto[last.item.id] || {}) : (project.auto[last.item.id]?.[last.dim] ?? null)};
   fetch('/api/undo', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
     .then(async r => {
@@ -392,6 +393,8 @@ async function init() {
   $('next-unreviewed').addEventListener('click', advanceToUnreviewed);
   $('auto-advance').checked = localStorage.getItem('review-auto-advance') !== 'off';
   $('auto-advance').addEventListener('change', e => localStorage.setItem('review-auto-advance', e.target.checked ? 'on' : 'off'));
+  $('reviewer').value = localStorage.getItem('review-reviewer') || '';
+  $('reviewer').addEventListener('change', e => localStorage.setItem('review-reviewer', e.target.value.trim()));
   document.addEventListener('keydown', keydown);
   filter();
   paintProgress();
