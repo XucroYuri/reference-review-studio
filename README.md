@@ -69,7 +69,7 @@ Summarize reviewer corrections and collect low-scoring examples for prompt and r
 python tools/summarize_feedback.py path/to/review-feedback.json
 ```
 
-See [feedback-driven character preferences](docs/preference.md) for a pilot ranker that derives a local direction from `像 / 不像` judgments and compares it with separate identity evidence. See [workflow and experiment handoff](docs/workflow.md) for a repeatable pipeline from gallery, references and poses to generation, review and feedback. The public project contains source, documentation and procedural demo assets. Trained weights, private photo data, scores and reviewer notes are local project artifacts.
+See [feedback-driven character preferences](docs/preference.md) for a pilot ranker that derives a local direction from `像 / 不像` judgments and compares it with separate identity evidence. See [dataset composition rules](docs/dataset-composition.md) for which axis should come from real photos versus generated images, and [workflow and experiment handoff](docs/workflow.md) for a repeatable pipeline from gallery, references and poses to generation, review and feedback. The public project contains source, documentation and procedural demo assets. Trained weights, private photo data, scores and reviewer notes are local project artifacts.
 
 ## Verification
 
