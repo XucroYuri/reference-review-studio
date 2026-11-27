@@ -1,0 +1,72 @@
+# Reference Review Studio
+
+本地评审基于参考图生成的角色训练集。并排查看生成图和实际输入，按批次、角色或关键词找图。各维度显示独立的自动分和人工分，点击 0–5 星、保存改分备注，再将复核记录导回下一轮实验。Local-first, no account required. The review UI is in Simplified Chinese.
+
+## Quick start
+
+Requires Python 3.10+. The review server and synthetic demo use the standard library.
+
+```sh
+# From your cloned reference-review-studio checkout:
+python3 examples/make_demo.py .local/demo
+python3 app.py --project .local/demo
+```
+
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
+
+## Review your own batches
+
+Prepare `project.json` in a data directory outside the tracked source, or use `.local/`. Copy assets next to the manifest or explicitly allow the folders that contain them. Example:
+
+```json
+{
+  "title": "Character review",
+  "items": [{
+    "id": "pilot:01",
+    "batch": "Pilot",
+    "role": "My character",
+    "title": "Reading by a window",
+    "image": "outputs/01.png",
+    "references": [{"image": "references/front.png", "label": "Identity reference"}],
+    "prompt": "Chest-up portrait, seated reading by a window, navy cardigan.",
+    "applicability": {"legs": false},
+    "checks": {"wardrobe": {"target": "navy cardigan", "alternative": "red cardigan"}}
+  }]
+}
+```
+
+An optional `asset_roots` array allows specific absolute or project-relative roots. The server resolves symlinks and serves only listed images within these roots. Use stable item IDs to preserve reviews across successive imports. The implicit root is the project directory.
+
+To create or extend a project from ComfyUI PNG metadata:
+
+```sh
+python -m pip install Pillow
+python tools/import_comfy.py --outputs output/pilot --inputs input \
+  --project .local/review --batch pilot --role character_a
+python app.py --project .local/review
+```
+
+The importer uses the matching `SaveImage` graph branch when identifiable. Dynamic references and ambiguous multi-prompt graphs can be attached in the manifest. Use image crops, not filesystem-specific workflow paths, as the review evidence.
+
+## Optional local AI scoring
+
+Use a locally installed **multimodal EmbeddingGemma 2** checkpoint, not a text-only embedding checkpoint. The scorer uses `sentence-transformers`, PyTorch, NumPy and Pillow. Install versions supported by your checkpoint and platform, then run:
+
+```sh
+python -m pip install 'sentence-transformers>=6.3' torch numpy Pillow
+python tools/score.py --project .local/review --model /path/to/local/checkpoint --device cpu
+```
+
+The tool reads only enabled checks, records raw cosine values, and writes `auto.json` in place. Reload the browser to see updated suggestions. Every output is a provisional **ordinal suggestion** from either an image/text contrast or a paired region contrast. For detailed configuration and interpretation, see [scoring and calibration](docs/evaluation.md).
+
+Summarize reviewer corrections and collect low-scoring examples for prompt and reference selection changes:
+
+```sh
+python tools/summarize_feedback.py path/to/review-feedback.json
+```
+
+See [workflow and experiment handoff](docs/workflow.md) for a repeatable pipeline from gallery, references and poses to generation, review and feedback. The public project contains source, documentation and procedural demo assets. Trained weights, private photo data, scores and reviewer notes are local project artifacts.
+
+## Verification
+
+`python -m unittest discover -s tests` checks the storage and evaluation contracts. `tests/browser_smoke.py` is an optional Playwright test against a freshly generated demo project.
