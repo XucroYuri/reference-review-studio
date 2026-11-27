@@ -21,6 +21,18 @@ def texture(path, seed):
     image.save(path)
 
 
+def write_changes(db, rows):
+    with sqlite3.connect(db) as conn:
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(changes)')}
+        if 'recheck' not in columns:
+            conn.execute('ALTER TABLE changes ADD COLUMN recheck INTEGER NOT NULL DEFAULT 0')
+        conn.executemany("""INSERT INTO changes(item,dimension,score,previous_score,state,previous_state,recheck)
+                            VALUES(?,?,?,?,?,?,?)""",
+                         [(row['item'], row['dimension'], row.get('score'), row.get('previous_score'),
+                           row.get('state'), row.get('previous_state'), int(row.get('recheck', 0)))
+                          for row in rows])
+
+
 def write_ratings(db, rows):
     with sqlite3.connect(db) as conn:
         conn.executescript('''
@@ -143,6 +155,21 @@ class DatasetTests(unittest.TestCase):
         self.assertTrue(all(len(splits) == 1 for splits in groups.values()), groups)
         self.assertEqual(sum(1 for row in rows if row['split'] == 'val'), sum(
             len([r for r in rows if r['group'] == group]) for group in result['val_groups']))
+
+    def test_unstable_recheck_blocks_item_when_required(self):
+        write_changes(self.project / 'reviews.sqlite3', [
+            dict(item='gen_a', dimension='likeness', score=1, previous_score=None, state='rated', previous_state=None, recheck=0),
+            dict(item='gen_a', dimension='likeness', score=0, previous_score=1, state='rated', previous_state='rated', recheck=1)])
+        spec = copy.deepcopy(self.spec)
+        spec['generated']['require_stable'] = True
+        result = build(spec)
+        self.assertEqual(result['skipped'].get('unstable_likeness'), 1)
+        ids = {json.loads(line)['id'] for line in (Path(result['out']) / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()}
+        self.assertNotIn('gen:gen_a', ids)
+        spec['generated']['require_stable'] = False
+        result = build(copy.deepcopy(spec), force=True)
+        ids = {json.loads(line)['id'] for line in (Path(result['out']) / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()}
+        self.assertIn('gen:gen_a', ids)
 
     def test_structured_caption_mode_uses_item_metadata(self):
         spec = copy.deepcopy(self.spec)

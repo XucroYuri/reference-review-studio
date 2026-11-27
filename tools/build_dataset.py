@@ -76,6 +76,7 @@ def load_project(project):
     auto_path, db_path = root / 'auto.json', root / 'reviews.sqlite3'
     auto = json.loads(auto_path.read_text(encoding='utf-8')) if auto_path.is_file() else {}
     ratings = {}
+    changes = []
     if db_path.is_file():
         with sqlite3.connect(db_path) as conn:
             columns = {row[1] for row in conn.execute('PRAGMA table_info(ratings)')}
@@ -84,13 +85,34 @@ def load_project(project):
                 ratings.setdefault(row[0], {})[row[1]] = dict(
                     score=row[2], note=row[3], state=row[4],
                     reviewer=row[5] if reviewer else '')
-    return root, data, auto, ratings
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(changes)')}
+            recheck = ',recheck' if 'recheck' in columns else ''
+            for row in conn.execute('SELECT item,dimension,score,previous_score,state,previous_state'
+                                    + recheck + ' FROM changes ORDER BY id'):
+                changes.append(dict(item=row[0], dimension=row[1], score=row[2], previous_score=row[3],
+                                    state=row[4], previous_state=row[5],
+                                    recheck=bool(row[6]) if recheck else False))
+    return root, data, auto, ratings, changes
+
+
+def unstable_likeness(changes):
+    """Items whose blind re-check flipped the attention decision."""
+    flipped = set()
+    for row in changes:
+        if not row.get('recheck') or row.get('dimension') != 'likeness':
+            continue
+        if row.get('state') == 'rated' and row.get('previous_state') == 'rated' \
+                and row.get('score') != row.get('previous_score'):
+            flipped.add(row['item'])
+    return flipped
 
 
 def generated(project, settings, skipped):
-    root, project_data, auto, ratings = load_project(project)
+    root, project_data, auto, ratings, changes = load_project(project)
     caption_mode = settings.get('caption', 'title')
     require_likeness = settings.get('require_likeness', True)
+    require_stable = settings.get('require_stable', False)
+    unstable = unstable_likeness(changes) if require_stable else set()
     min_scores = settings.get('min_scores', {})
     samples = []
     for item in project_data['items']:
@@ -104,6 +126,9 @@ def generated(project, settings, skipped):
             if likeness['score'] != 1:
                 skipped.append(dict(kind='generated', id=item_id, reason='likeness_no'))
                 continue
+        if item_id in unstable:
+            skipped.append(dict(kind='generated', id=item_id, reason='unstable_likeness'))
+            continue
         for dimension, minimum in min_scores.items():
             row = decisions.get(dimension)
             if not row or row['state'] != 'rated':
