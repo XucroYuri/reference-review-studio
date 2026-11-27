@@ -48,6 +48,10 @@ python app.py --project .local/review
 
 The importer uses the matching `SaveImage` graph branch when identifiable. Dynamic references and ambiguous multi-prompt graphs can be attached in the manifest. Use image crops, not filesystem-specific workflow paths, as the review evidence.
 
+## Operator runbook
+
+The [operator runbook](docs/runbook.md) walks from a fresh clone through review, calibration, dataset assembly and verification, and ends with an acceptance checklist for a usable training set.
+
 ## Check project readiness
 
 ```sh

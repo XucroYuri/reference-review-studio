@@ -10,7 +10,7 @@ It reads `project.json`, `auto.json` and `reviews.sqlite3` directly (no server n
 
 ```text
 项目 角色生成评审台：187 项，已判断 10，像 4，默认门槛通过 0（{'artifacts': 3}）
-证据覆盖：face 89/89 可评分，upper_body 0 条无星级，...，expression 139 条无星级
+证据覆盖：face 证据 89（可评分 89），upper_body 证据 108（无星级建议），...，expression 证据 139（无星级建议）
 批次进度：PoseWear 剧情姿势 0/88，多角度基线 8/30，...
 校准配对：0（还不能校准 AI）
 复核：0 行，翻转像/不像 0 项

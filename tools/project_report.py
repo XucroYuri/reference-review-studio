@@ -47,12 +47,15 @@ def report(project, min_scores=None, min_pairs=5):
     items = data['items']
     known = {item['id'] for item in items}
     dimensions = list(data.get('dimensions') or DIMENSIONS)
-    batches = defaultdict(lambda: dict(total=0, judged=0))
+    batches = defaultdict(lambda: dict(total=0, judged=0, evidence=0))
     judged = yes = pass_gate = 0
     dimension_rated = defaultdict(int)
+    evidence_ids = {key for key in auto if key in known}
     for item in items:
         row = batches[item.get('batch', '')]
         row['total'] += 1
+        if item['id'] in evidence_ids:
+            row['evidence'] += 1
         decisions = ratings.get(item['id'], {})
         likeness = decisions.get('likeness')
         if likeness and likeness.get('state') != 'pending':
@@ -115,10 +118,12 @@ def text(result):
     lines = [f"项目 {result['project']}：{result['items']} 项，已判断 {result['judged']}，像 {result['likeness_yes']}，"
              f"默认门槛通过 {result['gate']['pass_gate']}（{result['gate']['min_scores']}）"]
     lines.append('证据覆盖：' + '，'.join(
-        f"{dim} {value['items']}/{value['scored']} 可评分" if value['scored'] else f'{dim} {value["items"]} 条无星级'
+        f"{dim} 证据 {value['items']}（可评分 {value['scored']}）" if value['scored']
+        else f"{dim} 证据 {value['items']}（无星级建议）"
         for dim, value in result['coverage'].items()))
-    lines.append('批次进度：' + '，'.join(f"{batch} {row['judged']}/{row['total']}"
-                                          for batch, row in result['batches'].items()))
+    lines.append('批次进度：' + '，'.join(
+        f"{batch} 判断 {row['judged']}/{row['total']}，证据 {row['evidence']}/{row['total']}"
+        for batch, row in result['batches'].items()))
     if result['calibration_pairs']:
         lines.append('校准配对：' + '，'.join(f'{dim} {n}' for dim, n in result['calibration_pairs'].items()))
     else:
