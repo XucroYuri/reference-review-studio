@@ -1,6 +1,6 @@
 # Reference Review Studio
 
-本地评审基于参考图生成的角色训练集。并排查看生成图和实际输入，按批次、角色或关键词找图。各维度显示独立的自动分和人工分，点击 0–5 星、保存改分备注，再将复核记录导回下一轮实验。Local-first, no account required. The review UI is in Simplified Chinese.
+本地评审基于参考图生成的角色训练集。并排查看生成图和实际输入，按批次、角色或关键词找图。每张图可先点「像 / 不像」，按你对角色的整体印象判断。各维度显示独立的自动分和人工分，点击 0–5 星、保存改分备注，再将复核记录导回下一轮实验。Local-first, no account required. The review UI is in Simplified Chinese.
 
 ## Quick start
 
@@ -65,7 +65,7 @@ Summarize reviewer corrections and collect low-scoring examples for prompt and r
 python tools/summarize_feedback.py path/to/review-feedback.json
 ```
 
-See [workflow and experiment handoff](docs/workflow.md) for a repeatable pipeline from gallery, references and poses to generation, review and feedback. The public project contains source, documentation and procedural demo assets. Trained weights, private photo data, scores and reviewer notes are local project artifacts.
+See [feedback-driven character preferences](docs/preference.md) for a pilot ranker that derives a local direction from `像 / 不像` judgments and compares it with separate identity evidence. See [workflow and experiment handoff](docs/workflow.md) for a repeatable pipeline from gallery, references and poses to generation, review and feedback. The public project contains source, documentation and procedural demo assets. Trained weights, private photo data, scores and reviewer notes are local project artifacts.
 
 ## Verification
 

@@ -49,14 +49,20 @@ async function save(item, dim, score, state, note) {
   status('保存中');
   try {
     const response = await fetch('/api/rating', {method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({item:item.id, dimension:dim, score, note, state, seen_automatic:project.auto[item.id]?.[dim] ?? null})});
+      body:JSON.stringify({item:item.id, dimension:dim, score, note, state,
+        seen_automatic:dim === 'likeness' ? (project.auto[item.id] || {}) : (project.auto[item.id]?.[dim] ?? null)})});
     if (!response.ok) throw Error((await response.json()).error);
     project.ratings[item.id] ??= {};
     project.ratings[item.id][dim] = {score, note, state};
     status('已保存');
-    if (active === item) {
-      const old = document.getElementById(`dim-${dim}`);
-      old.replaceWith(dimensionRow(dim, ...project.dimensions[dim], item));
+    if (dim === 'likeness' && $('likeness-filter').value) {
+      filter();
+    } else if (active === item) {
+      if (dim === 'likeness') renderLikeness(item);
+      else {
+        const old = document.getElementById(`dim-${dim}`);
+        old.replaceWith(dimensionRow(dim, ...project.dimensions[dim], item));
+      }
       document.getElementById(`dim-${dim}`).querySelector('h3').focus();
     }
     const badge = document.getElementById(`count-${item.id}`);
@@ -101,15 +107,46 @@ function dimensionRow(key, label, hint, item) {
   row.append(actions, note);
   return row;
 }
+function likenessText(judgment) {
+  return judgment?.score === 1 ? '像' : judgment?.score === 0 ? '不像' : '待判断';
+}
+function renderLikeness(item) {
+  const target = $('likeness'); target.replaceChildren();
+  if (!item) return;
+  const judgment = project.ratings[item.id]?.likeness;
+  const row = node('section', undefined, 'likeness-card'); row.id = 'dim-likeness';
+  const title = node('h3', '整体看起来像这个角色吗？'); title.tabIndex = -1;
+  row.append(title, node('p', '按你对角色的印象判断，可单独保存。', 'hint'));
+  const note = node('textarea', undefined, 'notes'); note.placeholder = '理由或审美偏好（可选）';
+  note.maxLength = 4000; note.value = judgment?.note || ''; note.setAttribute('aria-label', '整体判断备注');
+  const controls = node('div', undefined, 'likeness-actions');
+  for (const [label, score] of [['像', 1], ['不像', 0], ['待判断', null]]) {
+    const pick = button(label, () => save(item, 'likeness', score, score === null ? 'pending' : 'rated', note.value),
+      (judgment?.score ?? null) === score);
+    controls.append(pick);
+  }
+  row.append(controls);
+  const ai = project.auto[item.id]?.face;
+  if (ai) {
+    const evidence = node('details', undefined, 'evidence');
+    evidence.append(node('summary', '查看 AI 面部参考'),
+      node('p', `${Number.isInteger(ai.score) ? ai.score + '★ 预估 · ' : ''}${ai.method}`));
+    row.append(evidence);
+  }
+  row.append(note, button('保存整体备注', () => save(item, 'likeness', judgment?.score ?? null, judgment?.state || 'pending', note.value)));
+  target.append(row);
+}
 function reviewed(item) {
-  const n = Object.values(project.ratings[item.id] || {}).filter(r => r.state !== 'pending').length;
-  return `${n}/${Object.keys(project.dimensions).length} 项已复核`;
+  const ratings = project.ratings[item.id] || {};
+  const n = Object.keys(project.dimensions).filter(key => ratings[key] && ratings[key].state !== 'pending').length;
+  return `${likenessText(ratings.likeness)} · ${n}/${Object.keys(project.dimensions).length} 项`;
 }
 function selectItem(item) {
   active = item; refIndex = 0;
   refreshButtons();
   $('shot').textContent = item ? `${item.role} · ${item.title}` : '当前筛选没有样片';
   $('prompt').textContent = item?.prompt || '—';
+  renderLikeness(item);
   $('ratings').replaceChildren();
   for (const [key, [label, hint]] of Object.entries(project.dimensions)) if (item) $('ratings').append(dimensionRow(key,label,hint,item));
   proof();
@@ -118,7 +155,9 @@ function selectItem(item) {
 function filter() {
   const q = $('search').value.toLowerCase().trim();
   items = project.items.filter(i => (!$('batch').value || i.batch === $('batch').value) &&
-    (!$('role').value || i.role === $('role').value) && `${i.title} ${i.id} ${i.prompt}`.toLowerCase().includes(q));
+    (!$('role').value || i.role === $('role').value) &&
+    (!$('likeness-filter').value || likenessText(project.ratings[i.id]?.likeness) === $('likeness-filter').value) &&
+    `${i.title} ${i.id} ${i.prompt}`.toLowerCase().includes(q));
   $('items').replaceChildren();
   for (const item of items) {
     const b = button(undefined, () => selectItem(item)); b.className = 'item'; b.dataset.item = item.id;
@@ -140,6 +179,7 @@ async function init() {
     for (const value of new Set(project.items.map(i => i[key]))) $(key).append(new Option(value, value));
     $(key).addEventListener('change', filter);
   }
+  $('likeness-filter').addEventListener('change', filter);
   $('search').addEventListener('input', filter);
   $('prev').addEventListener('click', () => selectItem(items[items.indexOf(active)-1]));
   $('next').addEventListener('click', () => selectItem(items[items.indexOf(active)+1]));

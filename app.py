@@ -25,6 +25,7 @@ DIMENSIONS = {
     'prompt': ('提示词整体一致性', '可见画面是否满足整体要求，综合考虑关键指令。'),
 }
 BODY = {'upper_body', 'waist_hips', 'legs'}
+LIKENESS = 'likeness'
 ID = re.compile(r'[\w.:-]{1,180}', re.UNICODE)
 
 
@@ -81,17 +82,27 @@ class Studio:
     def feedback(self, payload):
         item, dim = payload['item'], payload['dimension']
         score, note = payload.get('score'), payload.get('note', '')
-        if item not in self.items or dim not in DIMENSIONS:
+        if item not in self.items or (dim not in DIMENSIONS and dim != LIKENESS):
             raise ValueError('Unknown item or dimension')
-        if score is not None and (type(score) is not int or not 0 <= score <= 5):
+        if dim == LIKENESS:
+            if score is not None and (type(score) is not int or score not in (0, 1)):
+                raise ValueError('Likeness must be yes, no or pending')
+        elif score is not None and (type(score) is not int or not 0 <= score <= 5):
             raise ValueError('Rating must be null or an integer from 0 to 5')
         if not isinstance(note, str) or len(note) > 4000:
             raise ValueError('Note must be at most 4000 characters')
         state = payload.get('state', 'rated' if score is not None else 'pending')
         if state not in {'rated', 'pending', 'not_applicable'} or (state == 'rated') != (score is not None):
             raise ValueError('Inconsistent rating state')
-        evidence = self.automatic().get(item, {}).get(dim)
-        if 'seen_automatic' in payload and payload['seen_automatic'] != evidence:
+        auto = self.automatic().get(item, {})
+        evidence = auto.get(dim)
+        if dim == LIKENESS:
+            if state == 'not_applicable':
+                raise ValueError('Likeness can only be yes, no or pending')
+            evidence = payload.get('seen_automatic', auto)
+            if not isinstance(evidence, dict):
+                raise ValueError('Expected an automatic evidence snapshot')
+        elif 'seen_automatic' in payload and payload['seen_automatic'] != evidence:
             raise ValueError('自动评分已更新，请刷新页面后复核')
         with closing(self.connect()) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
@@ -112,10 +123,28 @@ class Studio:
     def export(self):
         with closing(self.connect()) as conn:
             history = [dict(row) for row in conn.execute('SELECT * FROM changes ORDER BY id')]
+        human = self.ratings()
+        likeness = {}
+        for item, ratings in human.items():
+            if LIKENESS in ratings:
+                row = ratings.pop(LIKENESS)
+                likeness[item] = {'decision': likeness_label(row['score']), 'note': row['note'], 'updated': row['updated']}
+        likeness_changes, changes = [], []
         for row in history:
             row['automatic'] = json.loads(row['automatic'])
-        return dict(schema=1, scale=SCALE, dimensions=DIMENSIONS, items=list(self.public_items()),
-                    automatic=self.automatic(), human=self.ratings(), changes=history)
+            if row['dimension'] == LIKENESS:
+                row['decision'] = likeness_label(row.pop('score'))
+                row['previous_decision'] = likeness_label(row.pop('previous_score'))
+                likeness_changes.append(row)
+            else:
+                changes.append(row)
+        return dict(schema=2, scale=SCALE, dimensions=DIMENSIONS, items=list(self.public_items()),
+                    automatic=self.automatic(), human=human, changes=changes,
+                    likeness=likeness, likeness_changes=likeness_changes)
+
+
+def likeness_label(score):
+    return {1: 'yes', 0: 'no', None: 'pending'}[score]
 
 
 def handler(studio):

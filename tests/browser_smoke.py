@@ -18,6 +18,12 @@ with sync_playwright() as pw:
     page.get_by_role('button', name='放大生成结果').click()
     expect(page.locator('#zoom')).to_be_visible()
     page.get_by_role('button', name='关闭大图').click()
+    page.get_by_role('textbox', name='整体判断备注').fill('整体气质偏离角色')
+    page.get_by_role('button', name='不像', exact=True).click()
+    expect(page.locator('#save-status')).to_have_text('已保存')
+    page.locator('#likeness-filter').select_option(label='不像')
+    expect(page.locator('#count')).to_have_text('1 张')
+    page.locator('#likeness-filter').select_option('')
     page.get_by_role('textbox', name='服装与配饰备注').fill('实际颜色符合，但衣领略有偏差')
     page.locator('#dim-wardrobe').get_by_role('button', name='采用 AI 分').click()
     expect(page.locator('#save-status')).to_have_text('已保存')
@@ -27,11 +33,16 @@ with sync_playwright() as pw:
     expect(page.locator('#dim-legs .selected')).to_have_text('人工 · 不适用')
     page.reload()
     page.wait_for_load_state('networkidle')
+    expect(page.get_by_role('button', name='不像', exact=True)).to_have_attribute('aria-pressed','true')
     expect(page.get_by_role('button', name='服装与配饰 0 星')).to_have_attribute('aria-pressed','true')
     expect(page.get_by_role('textbox', name='服装与配饰备注')).to_have_value('实际颜色符合，但衣领略有偏差')
     with page.expect_download() as event:
         page.get_by_role('link', name='导出复核记录 ↓').click()
     data = json.loads(event.value.path().read_text())
+    assert data['likeness']['demo:01']['decision'] == 'no'
+    assert data['likeness']['demo:01']['note'] == '整体气质偏离角色'
+    assert data['likeness_changes'][0]['automatic']['wardrobe']['score'] == 4
+    assert 'likeness' not in data['human']['demo:01']
     assert data['human']['demo:01']['wardrobe']['score'] == 0
     assert data['human']['demo:01']['legs']['state'] == 'not_applicable'
     assert data['changes'][1]['previous_score'] == 4 and data['changes'][1]['automatic']['score'] == 4

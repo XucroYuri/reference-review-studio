@@ -17,7 +17,11 @@ def main():
     parser.add_argument('--device', default='cpu')
     parser.add_argument('--threads', type=int, default=4)
     parser.add_argument('--limit', type=int)
+    parser.add_argument('--vectors', type=Path, help='Optional local file containing full-image embeddings for preference comparison')
+    parser.add_argument('--vectors-only', action='store_true', help='Export embeddings without recomputing automatic ratings')
     args = parser.parse_args()
+    if args.vectors_only and not args.vectors:
+        parser.error('--vectors-only requires --vectors')
     import numpy as np
     from PIL import Image
     import torch
@@ -55,7 +59,12 @@ def main():
                 cache[key] = encode([{'text': '<|image|>', 'image': [str(path)]}])[0]
             return cache[key]
 
+        vectors = {}
         for item in project['items'][:args.limit]:
+            if args.vectors:
+                vectors[item['id']] = [round(float(v), 7) for v in vector(item['image'])]
+            if args.vectors_only:
+                continue
             checks = item.get('checks', {})
             if not checks:
                 continue
@@ -85,6 +94,9 @@ def main():
                 partial.write_text(json.dumps(results, ensure_ascii=False, indent=2))
                 partial.replace(output)
                 print(item['id'], len(row), flush=True)
+        if args.vectors:
+            manifest = dict(schema=1, model=Path(args.model).name, feature='normalized_full_image', vectors=vectors)
+            args.vectors.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
 
 
 if __name__ == '__main__':

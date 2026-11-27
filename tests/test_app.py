@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from app import Studio
-from tools.summarize_feedback import summarize
+from tools.summarize_feedback import summarize, summarize_likeness
 
 
 class ReviewTests(unittest.TestCase):
@@ -31,6 +31,19 @@ class ReviewTests(unittest.TestCase):
         row = next(r for r in summarize(e) if r['dimension'] == 'pose')
         self.assertEqual(row['mean_human_minus_ai'], -4)
         self.assertEqual(row['low_human'], ['sample'])
+
+    def test_likeness_is_independent_and_records_algorithm_disagreement(self):
+        evidence = {'face': {**self.auto, 'score': 5}}
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=1, seen_automatic={}))
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=0, note='Different impression', seen_automatic=evidence))
+        export = self.studio.export()
+        self.assertEqual(export['likeness']['sample']['decision'], 'no')
+        self.assertEqual(export['likeness_changes'][1]['previous_decision'], 'yes')
+        self.assertEqual(export['likeness_changes'][1]['automatic'], evidence)
+        self.assertNotIn('likeness', export['human']['sample'])
+        group = summarize_likeness(export)[0]
+        self.assertEqual(group['no'], 1)
+        self.assertEqual(group['disagreements'][0]['face_ai_score'], 5)
 
     def test_wrong_state_stale_score_and_bad_paths(self):
         for entry in (dict(score=6), dict(score=True), dict(score=4, state='not_applicable'),

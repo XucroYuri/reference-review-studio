@@ -45,11 +45,31 @@ def summarize(export):
     return result
 
 
+def summarize_likeness(export):
+    items = {r['id']: r for r in export['items']}
+    last = {r['item']: r['automatic'] for r in export.get('likeness_changes', [])}
+    groups = defaultdict(lambda: {'yes': 0, 'no': 0, 'pending': 0, 'disagreements': []})
+    for item, row in export.get('likeness', {}).items():
+        if item not in items:
+            continue
+        sample = items[item]
+        group = groups[sample['batch'], sample['role']]
+        decision = row['decision']
+        group[decision] += 1
+        face = (last.get(item) or {}).get('face')
+        score = face.get('score') if face else None
+        if decision != 'pending' and type(score) is int and ((score >= 3) != (decision == 'yes')):
+            group['disagreements'].append({'item': item, 'decision': decision, 'face_ai_score': score,
+                                           'note': row['note']})
+    return [dict(batch=batch, role=role, **metrics) for (batch, role), metrics in sorted(groups.items())]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('export', type=Path)
     args = p.parse_args()
-    print(json.dumps(summarize(json.loads(args.export.read_text())), ensure_ascii=False, indent=2))
+    export = json.loads(args.export.read_text())
+    print(json.dumps({'dimensions': summarize(export), 'likeness': summarize_likeness(export)}, ensure_ascii=False, indent=2))
 
 
 if __name__ == '__main__':
