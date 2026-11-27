@@ -71,7 +71,7 @@ The exported feedback is intended for experiment design and calibration. It incl
 
 ## Keys that protect human attention
 
-The desk is keyboard-first because a 10-dimension review costs about 14 mouse actions per sample. `0`–`5` rate the current dimension and move the cursor to the next reviewable one, `y`/`n` decide `像`/`不像` and can jump to the next unreviewed sample, `空格` records `不适用`, `←`/`→` move between samples, and `u` undoes the last saved change. `Ctrl+→` jumps to the next sample without a likeness decision.
+The desk is keyboard-first because a 10-dimension review costs about 14 mouse actions per sample. `0`–`5` rate the current dimension and move the cursor to the next reviewable one, `y`/`n` decide `像`/`不像` and can jump to the next unreviewed sample, `空格` records `不适用`, `←`/`→` move between samples, and `u` undoes the last saved change. `Ctrl+→` jumps to the next sample without a likeness decision. `Shift+A` fills every pending dimension that has an integer AI suggestion and is applicable to the crop; `Shift+N` records the crop's invisible dimensions as `不适用` in one step. Both touch only `待复审` rows, so earlier human overrides survive. With a complete evidence set one sample costs four operator actions instead of about fourteen. The batch selector shows judged/total per batch so unfinished work is visible before opening it.
 
 Writes are optimistic and queued per item and dimension: a fast operator cannot lose a rating because an earlier request is still in flight. When a write fails, the row rolls back to the previous saved value and the status line carries the error; nothing is dropped silently. The revision history keeps the value each undo replaced, so undo is itself auditable.
 

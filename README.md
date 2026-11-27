@@ -12,7 +12,7 @@ python3 examples/make_demo.py .local/demo
 python3 app.py --project .local/demo
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. The desk is keyboard-first (`0`–`5`, `y`/`n`, space, arrows, `u`), writes stay queued rather than dropped, and the queue uses bounded JPEG thumbnails while the comparison keeps full resolution. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. The desk is keyboard-first (`0`–`5`, `y`/`n`, space, arrows, `u`, Shift+`A`/`Shift+N` to fill pending AI scores or invisible-region N/A), writes stay queued rather than dropped, and the queue uses bounded JPEG thumbnails while the comparison keeps full resolution. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
 
 ## Review your own batches
 

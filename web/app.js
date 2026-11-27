@@ -93,9 +93,37 @@ function paintLikeness(item) {
   if (badge) badge.textContent = reviewed(item);
   paintProgress();
 }
+function localProgress() {
+  const rows = {};
+  let judged = 0;
+  for (const item of project.items) {
+    const row = rows[item.batch] || (rows[item.batch] = {total: 0, judged: 0});
+    row.total += 1;
+    const decision = localOf(item, 'likeness');
+    if (decision && decision.state !== 'pending') {
+      row.judged += 1;
+      judged += 1;
+    }
+  }
+  rows['__all__'] = {total: project.items.length, judged};
+  return rows;
+}
+function paintBatchOptions() {
+  const progress = localProgress();
+  for (const option of $('batch').options) {
+    if (!option.value) continue;
+    if (!option.dataset.base) option.dataset.base = option.textContent.replace(/（[^）]*）$/, '');
+    const row = progress[option.value];
+    option.textContent = row ? `${option.dataset.base}（已判断 ${row.judged}/${row.total}）` : option.dataset.base;
+  }
+  const current = $('batch').value;
+  const row = progress[current] || progress['__all__'];
+  $('batch-progress').textContent = `${current ? '本批' : '全部'}已判断 ${row.judged}/${row.total}`;
+}
 function paintProgress() {
   const decided = project.items.filter(i => { const j = localOf(i, 'likeness'); return j && j.state !== 'pending'; }).length;
   $('progress').textContent = `已判断 ${decided}/${project.items.length}`;
+  paintBatchOptions();
 }
 function save(item, dim, score, state, note) {
   const previous = localOf(item, dim) ? {...localOf(item, dim)} : null;
@@ -249,6 +277,35 @@ function filter() {
   $('count').textContent = `${items.length} 张`;
   selectItem(items.includes(active) ? active : items[0]);
 }
+function noteOf(dim) {
+  const row = document.getElementById(`dim-${dim}`);
+  return row?.querySelector('textarea')?.value || '';
+}
+function pendingState(dim, item) {
+  return localOf(item, dim)?.state ?? 'pending';
+}
+function adoptAll(scope = active) {
+  if (!scope) return;
+  let count = 0;
+  for (const key of Object.keys(project.dimensions)) {
+    if (!itemApplicable(scope, key) || pendingState(key, scope) !== 'pending') continue;
+    const auto = project.auto[scope.id]?.[key];
+    if (!Number.isInteger(auto?.score)) continue;
+    save(scope, key, auto.score, 'rated', noteOf(key));
+    count += 1;
+  }
+  status(count ? `已提交 ${count} 个 AI 分` : '没有可补齐的 AI 分');
+}
+function markInapplicable(scope = active) {
+  if (!scope) return;
+  let count = 0;
+  for (const key of Object.keys(project.dimensions)) {
+    if (itemApplicable(scope, key) || pendingState(key, scope) !== 'pending') continue;
+    save(scope, key, null, 'not_applicable', noteOf(key));
+    count += 1;
+  }
+  status(count ? `已标记 ${count} 个不适用` : '没有需要标记的不适用维度');
+}
 function undo() {
   const last = lastEdits.pop();
   if (!last) { status('没有可撤销的操作'); return; }
@@ -302,6 +359,8 @@ function keydown(event) {
     return;
   }
   if (key === 'u' || key === 'U') { event.preventDefault(); return undo(); }
+  if (key === 'A') { event.preventDefault(); return adoptAll(); }
+  if (key === 'N') { event.preventDefault(); return markInapplicable(); }
   if (key === 'ArrowRight' || key === 'ArrowDown') { event.preventDefault(); move(1); return; }
   if (key === 'ArrowLeft' || key === 'ArrowUp') { event.preventDefault(); move(-1); }
 }
@@ -328,6 +387,8 @@ async function init() {
   $('prev').addEventListener('click', () => move(-1));
   $('next').addEventListener('click', () => move(1));
   $('undo').addEventListener('click', undo);
+  $('adopt-all').addEventListener('click', () => adoptAll());
+  $('na-all').addEventListener('click', () => markInapplicable());
   $('next-unreviewed').addEventListener('click', advanceToUnreviewed);
   $('auto-advance').checked = localStorage.getItem('review-auto-advance') !== 'off';
   $('auto-advance').addEventListener('change', e => localStorage.setItem('review-auto-advance', e.target.checked ? 'on' : 'off'));

@@ -143,6 +143,16 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(sum(1 for row in rows if row['split'] == 'val'), sum(
             len([r for r in rows if r['group'] == group]) for group in result['val_groups']))
 
+    def test_structured_caption_mode_uses_item_metadata(self):
+        spec = copy.deepcopy(self.spec)
+        spec['generated']['caption'] = 'structured'
+        spec.pop('real')
+        result = build(spec)
+        rows = [json.loads(line) for line in (Path(result['out']) / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()]
+        caption = rows[0]['caption']
+        self.assertIn('anran', caption)
+        self.assertIn('绿色上衣', caption)
+
     def test_single_group_cannot_produce_validation(self):
         spec = copy.deepcopy(self.spec)
         spec.pop('real')

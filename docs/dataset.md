@@ -40,7 +40,7 @@ The review export is feedback, not a dataset: it has decisions and AI evidence, 
 | `project` | Review project directory (`project.json`, `auto.json`, `reviews.sqlite3`). Optional if album manifests are supplied. |
 | `generated.require_likeness` | Default `true`: only `像` decisions are eligible. Set `false` only for a deliberately unlabeled pool. |
 | `generated.min_scores` | Human star floors, e.g. `{"artifacts": 3}`. A missing or `待复核` score skips the sample with a reason. |
-| `generated.caption` | `title`, `prompt` or `none`. Prompts still contain image tokens; edit captions or add a captioning stage before real training. |
+| `generated.caption` | `title`, `prompt`, `structured` or `none`. `structured` composes role, framing, pose, expression, wardrobe and scene from the review item's checks when present and strips image tokens and reference boilerplate; `prompt` copies raw text and still contains image tokens. |
 | `real.manifests` | Album desk `manifest.jsonl` paths (schema 2 with hashes). Repeat for several exports. |
 | `real.include_crop` / `include_original` | Emit the square crop and/or the untouched original. |
 | `real.role` | `from_album` derives the role from the first album path segment; otherwise a fixed string. |

@@ -165,6 +165,17 @@ class Studio:
                           json.dumps(evidence, ensure_ascii=False)))
         return dict(item=item, dimension=dim, **restored)
 
+    def progress(self):
+        ratings = self.ratings()
+        batches = {}
+        for item in self.items.values():
+            row = batches.setdefault(item.get('batch', ''), dict(total=0, judged=0))
+            row['total'] += 1
+            likeness = ratings.get(item['id'], {}).get(LIKENESS)
+            if likeness and likeness['state'] != 'pending':
+                row['judged'] += 1
+        return batches
+
     def coverage(self):
         auto = self.automatic()
         dims = {}
@@ -206,7 +217,7 @@ class Studio:
         return dict(schema=3, scale=SCALE, dimensions=DIMENSIONS, items=list(self.public_items()),
                     automatic=self.automatic(), human=human, changes=changes,
                     likeness=likeness, likeness_changes=likeness_changes,
-                    coverage=self.coverage(),
+                    coverage=self.coverage(), progress=self.progress(),
                     orphan_ratings=orphan_ratings, orphan_changes=orphan_changes,
                     orphan_items=sorted(orphans))
 
@@ -270,7 +281,8 @@ def handler(studio, albums=None):
                 if parts == ['api', 'project']:
                     self.send_json(dict(title=studio.title, items=list(studio.public_items()), dimensions=DIMENSIONS,
                                         body=sorted(BODY), scale=SCALE, ratings=studio.ratings(),
-                                        auto=studio.automatic(), coverage=studio.coverage()))
+                                        auto=studio.automatic(), coverage=studio.coverage(),
+                                        progress=studio.progress()))
                 elif parts == ['api', 'export']:
                     self.send_json(studio.export(), download=True)
                 elif albums and parts[:2] == ['api', 'albums']:

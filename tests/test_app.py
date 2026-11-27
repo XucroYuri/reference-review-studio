@@ -80,6 +80,14 @@ class ReviewTests(unittest.TestCase):
         export = self.studio.export()
         self.assertEqual(export['coverage']['dimensions']['expression']['scored'], 1)
 
+    def test_progress_counts_judged_items_per_batch(self):
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=1, seen_automatic={}))
+        progress = self.studio.progress()
+        self.assertEqual(progress['pilot'], dict(total=1, judged=1))
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=None, state='pending', seen_automatic={}))
+        self.assertEqual(self.studio.progress()['pilot']['judged'], 0)
+        self.assertEqual(self.studio.export()['progress']['pilot']['judged'], 0)
+
     def test_export_schema_reports_new_dimension(self):
         export = self.studio.export()
         self.assertEqual(export['schema'], 3)

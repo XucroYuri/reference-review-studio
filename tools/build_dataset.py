@@ -7,11 +7,15 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import sys
 
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from PIL import Image, ImageOps
 except ImportError:
     Image = None
+from tools.caption import structured as structured_caption
 
 SCHEMA = 1
 SPLITS = ('train', 'val')
@@ -52,6 +56,8 @@ def image_size(path):
 def caption_for(item, mode):
     if mode == 'none':
         return ''
+    if mode == 'structured':
+        return structured_caption(item)
     if mode == 'prompt':
         text = item.get('prompt') or item.get('title') or ''
     else:
