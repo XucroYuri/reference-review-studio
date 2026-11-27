@@ -8,7 +8,9 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from albums import Albums
 
 WEB = Path(__file__).resolve().parent / 'web'
 SCALE = ['完全不符', '仅少量特征相符', '部分相符，偏差明显', '大致符合，仍有可见偏差', '高度符合，只有轻微偏差', '按现有证据完全符合']
@@ -147,7 +149,7 @@ def likeness_label(score):
     return {1: 'yes', 0: 'no', None: 'pending'}[score]
 
 
-def handler(studio):
+def handler(studio, albums=None):
     class Handler(BaseHTTPRequestHandler):
         def send_json(self, data, code=200, download=False):
             payload = json.dumps(data, ensure_ascii=False).encode()
@@ -187,12 +189,36 @@ def handler(studio):
                                         body=sorted(BODY), scale=SCALE, ratings=studio.ratings(), auto=studio.automatic()))
                 elif parts == ['api', 'export']:
                     self.send_json(studio.export(), download=True)
+                elif albums and parts[:2] == ['api', 'albums']:
+                    query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                    action = parts[2]
+                    if action == 'status':
+                        result = albums.overview()
+                    elif action == 'browse':
+                        result = albums.browse(query.get('path'))
+                    elif action == 'list':
+                        result = albums.album_list(query['library'])
+                    elif action == 'page':
+                        result = albums.page(query['library'], query.get('album', '.'),
+                                             max(0, int(query.get('page', 0))), query.get('hidden') == '1')
+                    else:
+                        raise KeyError(action)
+                    self.send_json(result)
+                elif albums and len(parts) == 3 and parts[0] == 'album-media':
+                    data = albums.preview(int(parts[1]), parts[2])
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/jpeg')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(data)
                 elif len(parts) == 3 and parts[0] == 'media':
                     item = studio.items[parts[1]]
                     value = item['image'] if parts[2] == 'output' else item['references'][int(parts[2])]['image']
                     self.file(studio.asset(value))
                 else:
-                    self.file(WEB / {'': 'index.html', 'app.js': 'app.js', 'style.css': 'style.css'}['/'.join(parts)])
+                    self.file(WEB / {'': 'index.html', 'app.js': 'app.js', 'style.css': 'style.css', 'albums': 'albums.html',
+                                     'albums.js': 'albums.js', 'albums.css': 'albums.css'}['/'.join(parts)])
             except (KeyError, ValueError, IndexError, OSError):
                 self.send_error(404)
 
@@ -200,16 +226,30 @@ def handler(studio):
             if not self.allowed():
                 return
             origin = self.headers.get('Origin')
-            if self.path != '/api/rating' or (origin and origin != f'http://{self.headers["Host"]}'):
+            if (origin and origin != f'http://{self.headers["Host"]}'):
                 self.send_error(403)
                 return
             try:
                 size = int(self.headers.get('Content-Length', '0'))
                 if self.headers.get_content_type() != 'application/json' or not 0 < size <= 24000:
                     raise ValueError('Invalid JSON request')
-                studio.feedback(json.loads(self.rfile.read(size)))
-                self.send_json({'saved': True})
-            except (KeyError, ValueError, TypeError) as exc:
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError('Expected a JSON object')
+                if self.path == '/api/rating':
+                    studio.feedback(body)
+                    self.send_json({'saved': True})
+                elif albums and self.path == '/api/albums/scan':
+                    self.send_json(albums.launch('scan', body.get('path'), library_id=body.get('library'),
+                                               refresh=body.get('refresh') is True))
+                elif albums and self.path == '/api/albums/choose':
+                    albums.choose(body)
+                    self.send_json({'saved': True})
+                elif albums and self.path == '/api/albums/export':
+                    self.send_json(albums.launch('export', body['library']))
+                else:
+                    self.send_error(404)
+            except (KeyError, ValueError, TypeError, OSError) as exc:
                 self.send_json({'error': str(exc)}, 400)
 
     return Handler
@@ -219,9 +259,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, required=True)
     parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--album-root', action='append', default=[], help='Allowed library directory; repeat as needed')
+    parser.add_argument('--album-model', help='Local SCRFD 10G ONNX checkpoint')
     args = parser.parse_args()
     studio = Studio(args.project)
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), handler(studio))
+    server = ThreadingHTTPServer(('127.0.0.1', args.port), handler(studio, Albums(studio.project, args.album_root, args.album_model)))
     print(f'Open http://127.0.0.1:{server.server_port} · {len(studio.items)} items', flush=True)
     server.serve_forever()
 

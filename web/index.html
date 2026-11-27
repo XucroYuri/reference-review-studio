@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>角色生成评审台</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body>
-<header class="top"><div><p class="eyebrow">REFERENCE REVIEW STUDIO</p><h1 id="title">角色生成评审台</h1></div><a class="export" href="/api/export">导出复核记录 ↓</a></header>
+<header class="top"><div><p class="eyebrow">REFERENCE REVIEW STUDIO</p><h1 id="title">角色生成评审台</h1></div><a class="export" href="/albums">原图相册</a><a class="export" href="/api/export">导出复核记录 ↓</a></header>
 <main class="desk">
 <aside class="queue" aria-label="样片队列"><h2>样片队列 <span id="count"></span></h2><label for="batch">批次</label><select id="batch"></select><label for="role">角色</label><select id="role"></select><label for="likeness-filter">人工整体判断</label><select id="likeness-filter"><option value="">全部</option><option>待判断</option><option>像</option><option>不像</option></select><label for="search" class="sr">搜索样片</label><input id="search" type="search" placeholder="搜索姿势、编号、提示词"><div id="items"></div></aside>
 <section class="comparison" aria-label="画面对照"><nav class="nav"><button id="prev" aria-label="上一张">←</button><strong id="position"></strong><button id="next" aria-label="下一张">→</button></nav><h2 id="shot"></h2><div id="proof"></div><details id="prompt-box" open><summary>生成指令</summary><p id="prompt"></p></details></section>

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>原图相册 · 训练集准备</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/albums.css"><script defer src="/albums.js"></script></head>
+<body>
+<header class="top"><div><p class="eyebrow">REFERENCE REVIEW STUDIO</p><h1>原图相册</h1></div><a class="export" href="/">返回生成图评审</a></header>
+<main class="album-desk">
+<aside class="album-sidebar"><h2>图库与相册</h2><label for="library">图库</label><select id="library"></select><label for="album">相册</label><select id="album"></select>
+<details id="picker" open><summary>选择原图文件夹</summary><p id="location"></p><div id="folders"></div><div class="folder-actions"><button id="up">上一级</button><button id="scan" disabled>扫描此目录</button></div></details>
+<div id="model" class="hint"></div><div id="jobs" aria-live="polite"></div></aside>
+<section class="album-work"><header class="album-toolbar"><div><h2 id="album-title">选择图库开始</h2><p id="album-count" class="hint"></p></div><div class="folder-actions"><button id="refresh" disabled>重扫图库</button><button id="export" disabled>导出所选</button></div></header>
+<p id="message" role="status"></p><div id="photos" class="photo-list"></div><nav id="visible-nav" class="album-nav" aria-label="可用图片分页"></nav>
+<details id="excluded" hidden><summary id="excluded-label">折叠图片</summary><div id="hidden-photos" class="photo-list"></div><nav id="hidden-nav" class="album-nav" aria-label="折叠图片分页"></nav></details></section>
+</main>
+<dialog id="editor"><div class="editor-bar"><strong id="editor-title"></strong><form method="dialog"><button>关闭 ×</button></form></div><div id="editor-frame"><img id="editor-img" alt="原图预览"><div id="crop-outline"></div></div><div id="editor-controls"><label>水平 <input id="crop-x" type="range" min="0"></label><label>垂直 <input id="crop-y" type="range" min="0"></label><label>边长 <input id="crop-side" type="range" min="16"></label><button id="save-box">保存方裁</button><button id="reset-box">恢复自动方裁</button></div><p id="editor-error" role="status"></p></dialog>
+</body>
+</html>
