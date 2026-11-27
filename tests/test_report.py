@@ -1,0 +1,65 @@
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from tools.project_report import report, text
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / 'project'
+        self.root.mkdir()
+        items = [dict(id='a', batch='batch1', image='a.png'), dict(id='b', batch='batch2', image='b.png')]
+        (self.root / 'project.json').write_text(json.dumps(dict(title='Demo', items=items)), encoding='utf-8')
+        (self.root / 'auto.json').write_text(json.dumps({
+            'a': {'pose': {'score': 4}}, 'b': {'pose': {'score': None}}}), encoding='utf-8')
+        with sqlite3.connect(self.root / 'reviews.sqlite3') as conn:
+            conn.executescript('''CREATE TABLE ratings (item TEXT, dimension TEXT, score INTEGER, note TEXT NOT NULL,
+                    state TEXT NOT NULL, reviewer TEXT NOT NULL DEFAULT '', updated TEXT DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (item, dimension));
+                CREATE TABLE changes (id INTEGER PRIMARY KEY, item TEXT, dimension TEXT, score INTEGER, note TEXT,
+                    state TEXT, previous_score INTEGER, previous_note TEXT, previous_state TEXT, automatic TEXT,
+                    reviewer TEXT NOT NULL DEFAULT '', recheck INTEGER NOT NULL DEFAULT 0,
+                    updated TEXT DEFAULT CURRENT_TIMESTAMP);''')
+            conn.executemany('INSERT INTO ratings(item,dimension,score,note,state) VALUES(?,?,?,?,?)', [
+                ('a', 'likeness', 1, '', 'rated'), ('a', 'artifacts', 4, '', 'rated'), ('a', 'pose', 3, '', 'rated'),
+                ('b', 'likeness', 0, '', 'rated'), ('b', 'pose', 5, '', 'rated')])
+            conn.executemany('INSERT INTO changes(item,dimension,score,previous_score,state,previous_state,automatic,recheck) VALUES(?,?,?,?,?,?,?,?)', [
+                ('a', 'pose', 3, None, 'rated', None, json.dumps({'score': 4}), 0),
+                ('a', 'artifacts', 4, None, 'rated', None, None, 0),
+                ('a', 'likeness', 1, None, 'rated', None, json.dumps({}), 0),
+                ('a', 'likeness', 0, 1, 'rated', 'rated', None, 1),
+            ])
+        self.root_auto = self.root
+
+    def test_report_counts_gate_coverage_and_pairs(self):
+        result = report(self.root, min_scores={'artifacts': 3})
+        self.assertEqual(result['items'], 2)
+        self.assertEqual(result['judged'], 2)
+        self.assertEqual(result['likeness_yes'], 1)
+        self.assertEqual(result['gate']['pass_gate'], 1)
+        self.assertEqual(result['coverage']['pose']['items'], 2)
+        self.assertEqual(result['coverage']['pose']['scored'], 1)
+        self.assertEqual(result['calibration_pairs'].get('pose'), 1)
+        self.assertEqual(result['recheck']['rows'], 1)
+        self.assertEqual(result['recheck']['flipped_items'], ['a'])
+        self.assertTrue(any('翻转' in warning for warning in result['warnings']))
+        self.assertIn('批次进度', text(result))
+
+    def test_missing_database_is_tolerated(self):
+        (self.root / 'reviews.sqlite3').unlink()
+        result = report(self.root)
+        self.assertEqual(result['judged'], 0)
+        self.assertTrue(any('还没有任何整体判断' in warning for warning in result['warnings']))
+
+    def test_custom_floor_changes_gate(self):
+        result = report(self.root, min_scores={'artifacts': 5})
+        self.assertEqual(result['gate']['pass_gate'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

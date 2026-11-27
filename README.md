@@ -48,6 +48,14 @@ python app.py --project .local/review
 
 The importer uses the matching `SaveImage` graph branch when identifiable. Dynamic references and ambiguous multi-prompt graphs can be attached in the manifest. Use image crops, not filesystem-specific workflow paths, as the review evidence.
 
+## Check project readiness
+
+```sh
+python tools/project_report.py .local/review --json .local/status.json
+```
+
+The report shows judged counts per batch, evidence coverage per dimension, which approved items meet the dataset's star floors, how many human/AI pairs exist for calibration, and re-check flips. It exits 0 and only describes state; the dataset builder remains the authority. See [project readiness](docs/status.md).
+
 ## Check whether AI evidence agrees with you
 
 Automatic scores are evidence, not labels. For label stability use `--recheck-rate` and `R` to blind re-check sampled items, then `tools/self_agreement.py` on the export.  After a review pass, compare them with the human decisions before trusting or refitting them:

@@ -1,0 +1,44 @@
+# Project readiness report
+
+One command shows what still blocks a trustworthy training set:
+
+```sh
+python tools/project_report.py .local/review --json .local/status.json
+```
+
+It reads `project.json`, `auto.json` and `reviews.sqlite3` directly (no server needed) and prints:
+
+```text
+项目 角色生成评审台：187 项，已判断 10，像 4，默认门槛通过 0（{'artifacts': 3}）
+证据覆盖：face 89/89 可评分，upper_body 0 条无星级，...，expression 139 条无星级
+批次进度：PoseWear 剧情姿势 0/88，多角度基线 8/30，...
+校准配对：0（还不能校准 AI）
+复核：0 行，翻转像/不像 0 项
+注意：已批准样片里没有一条满足默认星级门槛（瑕疵 >= 3.0）
+注意：没有自动证据的维度：upper_body、waist_hips、legs、artifacts
+注意：没有「人工星级 + AI 证据」配对，校准和偏好方向尚不可用
+```
+
+## What each line means
+
+| Line | Meaning | Action |
+|---|---|---|
+| `已判断 / 像` | Likeness decisions and yes-count | Review first; dataset gates need yes decisions |
+| `默认门槛通过` | Items with `像` **and** every `min_scores` floor met (default `artifacts >= 3`) | Fill missing artifact scores with `补 AI 分` only when the AI suggestion exists, otherwise rate it |
+| `证据覆盖` (`items/scored`) | Evidence rows vs rows that carry an integer suggestion | Zero evidence means the dimension is unassisted; zero scored means the score was deliberately withheld (expression) |
+| `批次进度` | Judged/total per batch | Pick the largest unfinished batch |
+| `校准配对` | Human star + AI evidence snapshots saved together | Under `--min-pairs` the calibration report must stay `insufficient` |
+| `复核` | Blind re-check rows and likeness flips | A flip needs a third judgment or a clearer rubric before the item enters a dataset |
+| `注意` | Blocking gaps | Each warning maps to a documented next step |
+
+Customize the floor for the dataset you plan to build:
+
+```sh
+python tools/project_report.py .local/review --min-score artifacts=4 --min-score face=3
+```
+
+The report is advisory. The dataset builder is the authority: it re-reads the same database, applies the same gates (plus `require_stable` if enabled), hashes every copy and refuses to build when nothing passes. Run [calibration](calibration.md), [self-agreement](evaluation.md#blind-re-check-for-label-stability) and the [dataset verifier](dataset.md#verify-before-training) after the report stops warning.
+
+## Exit behavior
+
+The report always exits 0: it describes state, it does not publish. Use `--json` for a machine-readable summary in dashboards or cron checks, and compare `judged`, `gate.pass_gate` and `calibration_pairs` across runs to see whether a review pass actually moved the pipeline.
