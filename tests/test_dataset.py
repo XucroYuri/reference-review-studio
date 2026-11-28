@@ -38,7 +38,7 @@ def write_ratings(db, rows):
         conn.executescript('''
             CREATE TABLE IF NOT EXISTS ratings (
                 item TEXT, dimension TEXT, score INTEGER, note TEXT NOT NULL, state TEXT NOT NULL,
-                updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (item, dimension));
+                reviewer TEXT NOT NULL DEFAULT '', updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (item, dimension));
             CREATE TABLE IF NOT EXISTS changes (
                 id INTEGER PRIMARY KEY, item TEXT, dimension TEXT, score INTEGER, note TEXT,
                 state TEXT, previous_score INTEGER, previous_note TEXT, previous_state TEXT, automatic TEXT,
@@ -155,6 +155,30 @@ class DatasetTests(unittest.TestCase):
         self.assertTrue(all(len(splits) == 1 for splits in groups.values()), groups)
         self.assertEqual(sum(1 for row in rows if row['split'] == 'val'), sum(
             len([r for r in rows if r['group'] == group]) for group in result['val_groups']))
+
+    def test_require_human_dimension_rejects_system_defaults(self):
+        with sqlite3.connect(self.project / 'reviews.sqlite3') as conn:
+            conn.execute("UPDATE ratings SET reviewer='系统' WHERE item='gen_a' AND dimension='artifacts'")
+        spec = copy.deepcopy(self.spec)
+        spec['generated']['require_human'] = ['artifacts']
+        result = build(spec)
+        self.assertEqual(result['skipped'].get('system_default:artifacts'), 1)
+        ids = {json.loads(line)['id'] for line in (Path(result['out']) / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()}
+        self.assertNotIn('gen:gen_a', ids)
+
+    def test_inapplicable_human_score_is_rejected(self):
+        with sqlite3.connect(self.project / 'reviews.sqlite3') as conn:
+            conn.execute("INSERT OR REPLACE INTO ratings(item,dimension,score,note,state) "
+                         "VALUES('gen_a','legs',5,'','rated')")
+        project = json.loads((self.project / 'project.json').read_text(encoding='utf-8'))
+        for item in project['items']:
+            if item['id'] == 'gen_a':
+                item['applicability'] = dict(legs=False)
+        (self.project / 'project.json').write_text(json.dumps(project), encoding='utf-8')
+        result = build(self.spec)
+        self.assertEqual(result['skipped'].get('inapplicable_score:legs'), 1)
+        ids = {json.loads(line)['id'] for line in (Path(result['out']) / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()}
+        self.assertNotIn('gen:gen_a', ids)
 
     def test_unstable_recheck_blocks_item_when_required(self):
         write_changes(self.project / 'reviews.sqlite3', [

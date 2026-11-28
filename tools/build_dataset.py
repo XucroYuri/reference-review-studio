@@ -112,6 +112,7 @@ def generated(project, settings, skipped):
     caption_mode = settings.get('caption', 'title')
     require_likeness = settings.get('require_likeness', True)
     require_stable = settings.get('require_stable', False)
+    require_human = settings.get('require_human', [])
     unstable = unstable_likeness(changes) if require_stable else set()
     min_scores = settings.get('min_scores', {})
     samples = []
@@ -129,28 +130,45 @@ def generated(project, settings, skipped):
         if item_id in unstable:
             skipped.append(dict(kind='generated', id=item_id, reason='unstable_likeness'))
             continue
-        for dimension, minimum in min_scores.items():
+        applicability = item.get('applicability') or {}
+        inapplicable = [dimension for dimension, value in decisions.items()
+                        if dimension != 'likeness' and applicability.get(dimension) is False
+                        and value.get('state') == 'rated']
+        if inapplicable:
+            skipped.append(dict(kind='generated', id=item_id,
+                                reason='inapplicable_score:' + inapplicable[0]))
+            continue
+        for dimension in require_human:
             row = decisions.get(dimension)
-            if not row or row['state'] != 'rated':
+            if not row or row.get('state') != 'rated':
                 skipped.append(dict(kind='generated', id=item_id, reason=f'missing_score:{dimension}'))
                 break
-            if row['score'] < minimum:
-                skipped.append(dict(kind='generated', id=item_id, reason=f'low_score:{dimension}'))
+            if row.get('reviewer') == '系统':
+                skipped.append(dict(kind='generated', id=item_id, reason=f'system_default:{dimension}'))
                 break
         else:
-            source = root / item['image']
-            if not source.is_file():
-                skipped.append(dict(kind='generated', id=item_id, reason='missing_file'))
-                continue
-            samples.append(dict(
-                id=f'gen:{item_id}', source='generated', role=item.get('role', ''), group=f'generated|{item.get("role", "")}|{item.get("batch", "")}',
-                origin=str(source), caption=caption_for(item, caption_mode),
-                provenance={key: item[key] for key in
-                            ('seed', 'image_sha256', 'workflow_sha256', 'models', 'framing', 'applicability',
-                             'batch', 'title', 'prompt', 'references') if item.get(key) not in (None, '', [])},
-                gate=dict(likeness=likeness['score'] if likeness else None,
-                          reviewer=(likeness or {}).get('reviewer') or '',
-                          scores={key: decisions[key]['score'] for key in min_scores if key in decisions})))
+            for dimension, minimum in min_scores.items():
+                row = decisions.get(dimension)
+                if not row or row.get('state') != 'rated':
+                    skipped.append(dict(kind='generated', id=item_id, reason=f'missing_score:{dimension}'))
+                    break
+                if row['score'] < minimum:
+                    skipped.append(dict(kind='generated', id=item_id, reason=f'low_score:{dimension}'))
+                    break
+            else:
+                source = root / item['image']
+                if not source.is_file():
+                    skipped.append(dict(kind='generated', id=item_id, reason='missing_file'))
+                    continue
+                samples.append(dict(
+                    id=f'gen:{item_id}', source='generated', role=item.get('role', ''), group=f'generated|{item.get("role", "")}|{item.get("batch", "")}',
+                    origin=str(source), caption=caption_for(item, caption_mode),
+                    provenance={key: item[key] for key in
+                                ('seed', 'image_sha256', 'workflow_sha256', 'models', 'framing', 'applicability',
+                                 'batch', 'title', 'prompt', 'references') if item.get(key) not in (None, '', [])},
+                    gate=dict(likeness=likeness['score'] if likeness else None,
+                              reviewer=(likeness or {}).get('reviewer') or '',
+                              scores={key: decisions[key]['score'] for key in min_scores if key in decisions})))
     return samples
 
 

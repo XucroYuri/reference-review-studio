@@ -110,6 +110,58 @@ class ReviewTests(unittest.TestCase):
         self.studio.feedback(dict(item='sample', dimension='pose', score=4, reviewer='评审'))
         self.assertEqual(self.studio.ratings()['sample']['pose']['reviewer'], '评审')
 
+    def test_autofill_fills_pending_applicable_dimensions_and_keeps_human_rows(self):
+        (self.root / 'auto.json').write_text(json.dumps({'sample': {
+            'pose': self.auto,
+            'face': {'score': 3, 'method': 'imported face metric'},
+            'expression': {'score': None, 'method': 'withheld'}}}), encoding='utf-8')
+        self.studio = Studio(self.root)
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=1, reviewer='小林'))
+        self.studio.feedback(dict(item='sample', dimension='pose', score=2, reviewer='小林'))
+        result = self.studio.autofill({'item': 'sample'})
+        self.assertEqual(set(result['filled']), {'face'})
+        self.assertEqual(result['filled']['face']['score'], 3)
+        decisions = self.studio.ratings()['sample']
+        self.assertEqual(decisions['pose']['score'], 2)
+        self.assertEqual(decisions['pose']['reviewer'], '小林')
+        self.assertEqual(decisions['face']['reviewer'], '系统')
+        self.assertIn('系统默认', decisions['face']['note'])
+        self.assertNotIn('artifacts', decisions)
+        second = self.studio.autofill({'item': 'sample'})
+        self.assertEqual(second['count'], 0)
+        with self.assertRaises(ValueError):
+            self.studio.autofill({'item': 'missing'})
+
+    def test_autofill_respects_applicability(self):
+        (self.root / 'project.json').write_text(json.dumps({'items': [
+            dict(id='sample', batch='pilot', role='demo', title='Test', image='output.png',
+                 applicability=dict(pose=False, waist_hips=False, legs=False))]}), encoding='utf-8')
+        (self.root / 'auto.json').write_text(json.dumps({'sample': {
+            'pose': self.auto, 'face': {'score': 3, 'method': 'm'}}}), encoding='utf-8')
+        self.studio = Studio(self.root)
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=1, reviewer='小林'))
+        result = self.studio.autofill({'item': 'sample'})
+        self.assertNotIn('pose', result['filled'])
+        self.assertIn('face', result['filled'])
+        self.assertNotIn('artifacts', result['filled'])
+        self.assertNotIn('pose', self.studio.ratings().get('sample', {}))
+
+    def test_autofill_requires_approval_and_does_not_restore_as_human(self):
+        (self.root / 'auto.json').write_text(json.dumps({'sample': {
+            'face': {'score': 3, 'method': 'imported face metric'}}}), encoding='utf-8')
+        self.studio = Studio(self.root)
+        with self.assertRaises(ValueError):
+            self.studio.autofill({'item': 'sample'})
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=1, reviewer='小林'))
+        self.studio.autofill({'item': 'sample'})
+        self.studio.feedback(dict(item='sample', dimension='face', score=2, reviewer='小林'))
+        self.studio.undo({'item': 'sample', 'dimension': 'face', 'reviewer': '小林'})
+        restored = self.studio.ratings()['sample']['face']
+        self.assertEqual(restored['score'], 3)
+        self.assertEqual(restored['reviewer'], '系统')
+        exported = self.studio.export()
+        self.assertEqual(exported['human']['sample']['face']['score'], 3)
+
     def test_recheck_sampling_payload_and_history(self):
         studio = Studio(self.root, recheck_rate=1.0)
         self.assertEqual(studio.recheck_pending(), set())

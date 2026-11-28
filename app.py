@@ -104,7 +104,7 @@ class Studio:
     def ratings(self):
         return self.rating_rows()
 
-    def feedback(self, payload):
+    def feedback(self, payload, pending_only=False, require_approval=False):
         item, dim = payload['item'], payload['dimension']
         score, note = payload.get('score'), payload.get('note', '')
         if item not in self.items or (dim not in DIMENSIONS and dim != LIKENESS):
@@ -136,7 +136,14 @@ class Studio:
             raise ValueError('自动评分已更新，请刷新页面后复核')
         with closing(self.connect()) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
+            if require_approval:
+                likeness = conn.execute("SELECT score,state FROM ratings WHERE item=? AND dimension='likeness'",
+                                        (item,)).fetchone()
+                if not likeness or likeness['state'] != 'rated' or likeness['score'] != 1:
+                    return False
             previous = conn.execute('SELECT score,note,state FROM ratings WHERE item=? AND dimension=?', (item, dim)).fetchone()
+            if pending_only and previous and previous['state'] != 'pending':
+                return False
             conn.execute('''INSERT INTO ratings(item,dimension,score,note,state,reviewer) VALUES(?,?,?,?,?,?)
                      ON CONFLICT(item,dimension) DO UPDATE SET score=excluded.score,note=excluded.note,
                      state=excluded.state,reviewer=excluded.reviewer,updated=CURRENT_TIMESTAMP''',
@@ -146,6 +153,7 @@ class Studio:
                          (item, dim, score, note, state, *(tuple(previous) if previous else (None, None, None)),
                           json.dumps(evidence, ensure_ascii=False), reviewer,
                           1 if payload.get('recheck') is True else 0))
+        return True
 
     def undo(self, payload):
         """Revert one dimension to the value recorded before its latest change."""
@@ -162,10 +170,12 @@ class Studio:
                 raise ValueError('Expected an automatic evidence snapshot')
         with closing(self.connect()) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
-            current = conn.execute('SELECT score,note,state FROM ratings WHERE item=? AND dimension=?',
+            current = conn.execute('SELECT score,note,state,reviewer FROM ratings WHERE item=? AND dimension=?',
                                    (item, dim)).fetchone()
-            last = conn.execute('SELECT * FROM changes WHERE item=? AND dimension=? ORDER BY id DESC LIMIT 1',
-                                (item, dim)).fetchone()
+            recent = conn.execute('SELECT * FROM changes WHERE item=? AND dimension=? ORDER BY id DESC LIMIT 2',
+                                  (item, dim)).fetchall()
+            last = recent[0] if recent else None
+            previous_change = recent[1] if len(recent) > 1 else None
             if not current or not last:
                 raise ValueError('没有可撤销的记录')
             if last['previous_state'] is None and last['previous_score'] is None and last['previous_note'] is None:
@@ -173,17 +183,50 @@ class Studio:
                 conn.execute('DELETE FROM ratings WHERE item=? AND dimension=?', (item, dim))
                 restored = dict(score=None, note='', state='pending')
             else:
+                restored_reviewer = (previous_change['reviewer'] if previous_change is not None else None) \
+                    or (current['reviewer'] or reviewer)
                 restored = dict(score=last['previous_score'], note=last['previous_note'] or '',
-                                state=last['previous_state'] or 'pending')
+                                state=last['previous_state'] or 'pending', reviewer=restored_reviewer)
                 conn.execute('''UPDATE ratings SET score=?,note=?,state=?,reviewer=?,updated=CURRENT_TIMESTAMP
                                 WHERE item=? AND dimension=?''', (restored['score'], restored['note'],
-                                                                  restored['state'], reviewer, item, dim))
+                                                                  restored['state'], restored_reviewer, item, dim))
             conn.execute('''INSERT INTO changes(item,dimension,score,note,state,previous_score,previous_note,previous_state,automatic,reviewer,recheck)
                             VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
                          (item, dim, restored['score'], restored['note'], restored['state'],
                           current['score'], current['note'], current['state'],
                           json.dumps(evidence, ensure_ascii=False), reviewer, 0))
         return dict(item=item, dimension=dim, **restored)
+
+    def autofill(self, payload):
+        """Fill only still-pending, applicable dimensions from evidence; record them as system defaults."""
+        item = payload.get('item')
+        if item not in self.items:
+            raise ValueError('Unknown item')
+        decisions = self.ratings().get(item, {})
+        likeness = decisions.get('likeness')
+        if not likeness or likeness.get('state') != 'rated' or likeness.get('score') != 1:
+            raise ValueError('只有已批准的样片才能补齐系统分')
+        evidence = self.automatic().get(item, {})
+        applicability = self.items[item].get('applicability') or {}
+        filled = {}
+        for dimension in DIMENSIONS:
+            if applicability.get(dimension) is False:
+                continue
+            current = decisions.get(dimension)
+            if current and current.get('state') != 'pending':
+                continue
+            auto = evidence.get(dimension) if isinstance(evidence.get(dimension), dict) else None
+            score = auto.get('score') if auto else None
+            if type(score) is int:
+                note = '系统默认 · AI 建议'
+            else:
+                continue
+            written = self.feedback(dict(item=item, dimension=dimension, score=score, note=note, state='rated',
+                                         reviewer='系统', seen_automatic=auto),
+                                    pending_only=True, require_approval=True)
+            if written:
+                filled[dimension] = dict(score=score, note=note, reviewer='系统')
+        return dict(item=item, filled=filled, count=len(filled))
 
     def sampled_for_recheck(self, item_id):
         if self.recheck_rate <= 0:
@@ -296,11 +339,13 @@ def handler(studio, albums=None):
             self.end_headers()
             self.wfile.write(payload)
 
-        def file(self, path):
+        def file(self, path, cache=None):
             with path.open('rb') as stream:
                 self.send_response(200)
                 self.send_header('Content-Type', mimetypes.guess_type(path)[0] or 'application/octet-stream')
                 self.send_header('X-Content-Type-Options', 'nosniff')
+                if cache:
+                    self.send_header('Cache-Control', cache)
                 self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'")
                 self.send_header('Content-Length', str(path.stat().st_size))
                 self.end_headers()
@@ -359,11 +404,11 @@ def handler(studio, albums=None):
                             self.send_response(200)
                             self.send_header('Content-Type', 'image/jpeg')
                             self.send_header('Content-Length', str(len(data)))
-                            self.send_header('Cache-Control', 'no-store')
+                            self.send_header('Cache-Control', 'private, max-age=300')
                             self.end_headers()
                             self.wfile.write(data)
                             return
-                    self.file(path)
+                    self.file(path, cache='private, max-age=120')
                 else:
                     target = {'': 'index.html', 'app.js': 'app.js', 'style.css': 'style.css', 'albums': 'albums.html',
                               'albums.js': 'albums.js', 'albums.css': 'albums.css'}.get('/'.join(parts))
@@ -395,6 +440,8 @@ def handler(studio, albums=None):
                     self.send_json({'saved': True})
                 elif self.path == '/api/undo':
                     self.send_json(studio.undo(body))
+                elif self.path == '/api/autofill':
+                    self.send_json(studio.autofill(body))
                 elif albums and self.path == '/api/albums/scan':
                     self.send_json(albums.launch('scan', body.get('path'), library_id=body.get('library'),
                                                refresh=body.get('refresh') is True))

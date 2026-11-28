@@ -1,12 +1,153 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>角色生成评审台</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>角色评审台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
 <body>
-<header class="top"><div><p class="eyebrow">REFERENCE REVIEW STUDIO</p><h1 id="title">角色生成评审台</h1></div><a class="export" href="/albums">原图相册</a><a class="export" href="/api/export">导出复核记录 ↓</a></header>
-<main class="desk">
-<aside class="queue" aria-label="样片队列"><h2>样片队列 <span id="count"></span><span id="progress" class="progress"></span></h2><label for="batch">批次</label><select id="batch"></select><p id="batch-progress" class="coverage" title=""></p><label for="role">角色</label><select id="role"></select><label for="likeness-filter">人工整体判断</label><select id="likeness-filter"><option value="">全部</option><option>待判断</option><option>像</option><option>不像</option></select><label for="search" class="sr">搜索样片</label><input id="search" type="search" placeholder="搜索姿势、编号、提示词"><p id="coverage" class="coverage" title=""></p><div id="items"></div></aside>
-<section class="comparison" aria-label="画面对照"><nav class="nav"><button id="prev" aria-label="上一张">←</button><strong id="position"></strong><button id="next" aria-label="下一张">→</button></nav><h2 id="shot"></h2><div id="proof"></div><details id="prompt-box" open><summary>生成指令</summary><p id="prompt"></p></details></section>
-<section class="review" aria-label="维度评分"><header><h2>逐维度复核</h2><p id="save-status" role="status">选择样片开始复核</p><div class="review-tools"><button id="adopt-all" title="仅补齐仍待审、且有 AI 建议星级的维度">补 AI 分 <kbd>Shift+A</kbd></button><button id="na-all" title="把本取景不可见、且仍待审的维度记为不适用">批量不适用 <kbd>Shift+N</kbd></button><button id="recheck" hidden title="隐藏已有判断，独立重判一次，用于测量标签稳定性">复核 <kbd>R</kbd></button><button id="undo" title="撤销当前样片最近一次保存（快捷键 u）">撤销上一步 <kbd>u</kbd></button><button id="next-unreviewed" title="跳到下一张尚未做整体判断的样片（Ctrl+→）">跳到未判断 <kbd>Ctrl+→</kbd></button><label class="toggle"><input type="checkbox" id="auto-advance" checked>判断后自动跳下一张</label><label class="toggle reviewer"><span>评审人</span><input id="reviewer" maxlength="40" placeholder="可选"></label></div><p class="keys">键盘：<kbd>0</kbd>–<kbd>5</kbd> 给当前维度打分并跳到下一维 · <kbd>y</kbd>/<kbd>n</kbd> 像/不像 · <kbd>空格</kbd> 不适用 · <kbd>←</kbd>/<kbd>→</kbd> 切换样片</p></header><div id="likeness"></div><details class="scale" open><summary>0–5 星评分标尺</summary><ol id="scale" start="0"></ol></details><div id="ratings"></div></section>
+<main class="desk" id="desk">
+  <div class="hairline" aria-hidden="true"><i id="progress-fill"></i></div>
+  <header class="topbar">
+    <div class="crumb" id="crumb">
+      <span class="crumb-title" id="project-title">角色评审</span>
+      <span class="crumb-sep" aria-hidden="true">/</span>
+      <span class="crumb-batch" id="batch-label"></span>
+    </div>
+    <div class="counter" aria-live="polite"><span id="counter-now">0</span><span class="counter-slash">/</span><span id="counter-total">0</span></div>
+    <div class="top-actions">
+      <button class="icon" id="open-queue" aria-label="样片队列（Q）" title="样片队列 · Q">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      </button>
+      <button class="icon mobile-only" id="open-inspector" aria-label="维度复核（D）" title="维度 · D">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <button class="icon mobile-only" id="open-info" aria-label="样片详情（I）" title="详情 · I">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8h.01"/></svg>
+      </button>
+      <button class="icon" id="open-filters" aria-label="筛选与设置（,）" title="筛选与设置 · ,">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="stage" id="stage" aria-label="画面对照">
+    <div class="stage-inner">
+      <figure class="frame generated" id="frame-main">
+        <div class="frame-slot" id="slot-main"></div>
+        <figcaption>生成</figcaption>
+      </figure>
+      <figure class="frame reference" id="frame-ref">
+        <div class="frame-slot" id="slot-ref"></div>
+        <figcaption id="ref-caption">参考</figcaption>
+      </figure>
+    </div>
+    <div class="stage-foot">
+      <span class="shot" id="shot-title"></span>
+      <button class="ghost mobile-only" id="compare">对照</button>
+      <span class="refs" id="ref-chips" hidden></span>
+    </div>
+    <div class="recheck-pill" id="recheck-pill" hidden>复核 · 旧判断已隐藏</div>
+    <p class="empty" id="empty" hidden>这个筛选没有样片 · 打开右上角筛选调整。</p>
+    <div class="stage-error" id="stage-error" hidden>
+      <p id="stage-error-text"></p>
+      <button class="mini" id="stage-retry">重试</button><button class="mini" id="stage-skip">跳过</button>
+    </div>
+  </section>
+
+  <footer class="dock" id="dock">
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <div class="verdicts" role="group" aria-label="整体判断">
+      <button class="verdict" data-verdict="1" aria-pressed="false"><span>像</span><kbd>Y</kbd></button>
+      <button class="verdict" data-verdict="0" aria-pressed="false"><span>不像</span><kbd>N</kbd></button>
+      <button class="verdict" data-verdict="null" aria-pressed="false"><span>待判断</span><kbd>空格</kbd></button>
+    </div>
+    <p class="hint" id="hint"><kbd>D</kbd> 维度 <kbd>I</kbd> 详情 <kbd>←</kbd><kbd>→</kbd> 切换 <kbd>U</kbd> 撤销 <kbd>?</kbd> 全部按键</p>
+  </footer>
+
+  <div class="scrim" id="scrim" hidden></div>
+
+  <section class="panel sheet" id="inspector" role="dialog" aria-modal="true" aria-label="维度复核" hidden>
+    <header class="sheet-head">
+      <h2>维度</h2>
+      <p class="sheet-hint"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> 选择 · <kbd>0</kbd>–<kbd>5</kbd> 打分 · <kbd>X</kbd> 不适用 · <kbd>A</kbd> 采用 AI · <kbd>Esc</kbd> 返回</p>
+      <button class="icon" id="close-inspector" aria-label="关闭维度（Esc）"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div class="chips" id="chips" role="radiogroup" aria-label="维度评分"></div>
+    <footer class="chip-actions" id="chip-actions">
+      <span id="chip-focus">—</span>
+      <div class="scores" id="chip-scores"></div>
+      <div class="chip-buttons"><button class="mini" id="chip-na">不适用</button><button class="mini" id="chip-ai" hidden>采用 AI</button></div>
+    </footer>
+  </section>
+
+  <section class="panel sheet-right" id="inspector-info" role="dialog" aria-modal="true" aria-label="样片详情" hidden>
+    <header class="sheet-head">
+      <h2>详情</h2>
+      <button class="icon" id="close-info" aria-label="关闭详情（Esc）"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div class="info" id="info"></div>
+  </section>
+
+  <section class="panel sheet-right" id="filters" role="dialog" aria-modal="true" aria-label="筛选与设置" hidden>
+    <header class="sheet-head">
+      <h2>筛选与设置</h2>
+      <button class="icon" id="close-filters" aria-label="关闭设置（Esc）"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div class="settings">
+      <label class="field"><span>搜索</span><input id="search" type="search" placeholder="标题、编号或提示词"></label>
+      <div class="row">
+        <label class="field"><span>批次</span><select id="batch"></select></label>
+        <label class="field"><span>角色</span><select id="role"></select></label>
+      </div>
+      <label class="field"><span>整体判断</span><select id="likeness-filter">
+        <option value="">全部</option><option>待判断</option><option>像</option><option>不像</option>
+      </select></label>
+      <label class="field"><span>评审人</span><input id="reviewer" maxlength="40" placeholder="可选"></label>
+      <div class="row switches">
+        <label class="switch"><span>判断后自动下一张</span><input type="checkbox" id="auto-advance" checked></label>
+        <label class="switch"><span>系统补齐 AI 维度</span><input type="checkbox" id="auto-fill" checked></label>
+      </div>
+      <div class="segmented" role="group" aria-label="外观">
+        <button data-theme="auto" class="on">跟随系统</button><button data-theme="light">浅色</button><button data-theme="dark">深色</button>
+      </div>
+      <div class="links">
+        <a href="/api/export">导出复核记录</a>
+        <a href="/albums">原图相册</a>
+      </div>
+      <p class="meta" id="settings-meta"></p>
+    </div>
+  </section>
+
+  <section class="panel queue" id="queue" role="dialog" aria-modal="true" aria-label="样片队列" hidden>
+    <header class="sheet-head"><h2>队列</h2><p class="sheet-hint"><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Esc</kbd> 返回</p><button class="icon" id="close-queue" aria-label="关闭队列（Esc）"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <div class="queue-list" id="queue-list"></div>
+  </section>
+
+  <section class="palette" id="palette" role="dialog" aria-modal="true" aria-label="命令" hidden>
+    <button class="icon palette-close" id="close-palette" aria-label="关闭命令（Esc）"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <input id="palette-input" type="text" placeholder="输入命令或搜索样片…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
+    <ul id="palette-list" role="listbox"></ul>
+  </section>
+
+  <section class="panel sheet help" id="help" role="dialog" aria-modal="true" aria-label="快捷键" hidden>
+    <header class="sheet-head"><h2>按键</h2><button class="icon" id="close-help" aria-label="关闭按键（Esc）"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <div class="keys">
+      <div><kbd>Y</kbd><span>像</span></div><div><kbd>N</kbd><span>不像</span></div><div><kbd>空格</kbd><span>待判断</span></div>
+      <div><kbd>←</kbd><kbd>→</kbd><span>上一张 / 下一张</span></div><div><kbd>Q</kbd><span>队列</span></div>
+      <div><kbd>D</kbd><span>维度</span></div><div><kbd>I</kbd><span>详情</span></div><div><kbd>,</kbd><span>筛选与设置</span></div>
+      <div><kbd>⌘K</kbd><span>命令 / 搜索</span></div><div><kbd>U</kbd><span>撤销上一步</span></div>
+      <div><kbd>V</kbd><span>切换参考图</span></div><div><kbd>Z</kbd><span>大图</span></div><div><kbd>Esc</kbd><span>返回</span></div>
+      <div><kbd>?</kbd><span>本页</span></div>
+    </div>
+  </section>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="大图" hidden><img id="lightbox-img" alt=""><button class="lightbox-close" id="lightbox-close" aria-label="关闭大图"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden><span id="toast-text"></span><button id="toast-action" hidden></button></div>
 </main>
-<dialog id="zoom"><form method="dialog"><button aria-label="关闭大图">关闭 ×</button></form><img id="zoom-img" alt="放大的对照图片"></dialog>
-</body></html>
+</body>
+</html>

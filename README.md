@@ -1,6 +1,6 @@
 # Reference Review Studio
 
-本地评审基于参考图生成的角色训练集。并排查看生成图和实际输入，按批次、角色或关键词找图。每张图可先点「像 / 不像」，按你对角色的整体印象判断。各维度显示独立的自动分和人工分，点击 0–5 星、保存改分备注，再将复核记录导回下一轮实验。Local-first, no account required. The review UI is in Simplified Chinese.
+本地评审基于参考图生成的角色训练集。全屏并排查看生成图和参考图，按批次、角色或关键词找图。每张图先按一次 `Y`/`N`（或空格待判断）做整体决定；系统只在仍待审、且已有整数 AI 证据的维度上写入「系统」初值，人工改分永远优先。其余细节收进按需面板，再将复核记录导回下一轮实验。Local-first, no account required. The review UI is in Simplified Chinese.
 
 ## Quick start
 
@@ -12,7 +12,7 @@ python3 examples/make_demo.py .local/demo
 python3 app.py --project .local/demo
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. The desk is keyboard-first (`0`–`5`, `y`/`n`, space, arrows, `u`, Shift+`A`/`Shift+N` to fill pending AI scores or invisible-region N/A), writes stay queued rather than dropped, and the queue uses bounded JPEG thumbnails while the comparison keeps full resolution. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. The desk is keyboard-first: `y`/`n` decisions auto-advance, `space` records 待判断, `←`/`→` move between samples, `D` opens dimensions (`0`–`5`, `X` N/A, `A` adopt AI), `I` details, `Q` queue, `,` filters/settings, `⌘K`/`Ctrl+K` command palette, `U` undo. Writes stay queued per item/dimension rather than dropped, and the queue uses bounded JPEG thumbnails while the comparison keeps full resolution. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
 
 ## Review your own batches
 

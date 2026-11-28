@@ -60,6 +60,17 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result['judged'], 0)
         self.assertTrue(any('还没有任何整体判断' in warning for warning in result['warnings']))
 
+    def test_system_defaults_are_visible_and_not_used_for_calibration(self):
+        with sqlite3.connect(self.root / 'reviews.sqlite3') as conn:
+            conn.execute("UPDATE ratings SET reviewer='系统' WHERE item='a' AND dimension IN ('pose','artifacts')")
+        result = report(self.root, min_scores={'artifacts': 3})
+        self.assertEqual(result['system_rated'].get('pose'), 1)
+        self.assertEqual(result['system_rated'].get('artifacts'), 1)
+        self.assertEqual(result['gate']['system_default_items'], 1)
+        self.assertIsNone(result['calibration_pairs'].get('pose'))
+        self.assertTrue(any('系统默认分' in warning for warning in result['warnings']))
+        self.assertIn('系统默认分', text(result))
+
     def test_custom_floor_changes_gate(self):
         result = report(self.root, min_scores={'artifacts': 5})
         self.assertEqual(result['gate']['pass_gate'], 0)

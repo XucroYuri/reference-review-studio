@@ -21,8 +21,12 @@ def read_project(project):
         with sqlite3.connect(db_path) as conn:
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if 'ratings' in tables:
-                for row in conn.execute('SELECT item,dimension,score,note,state FROM ratings'):
-                    ratings.setdefault(row[0], {})[row[1]] = dict(score=row[2], note=row[3], state=row[4])
+                columns = {row[1] for row in conn.execute('PRAGMA table_info(ratings)')}
+                reviewer = ',reviewer' if 'reviewer' in columns else ''
+                query = 'SELECT item,dimension,score,note,state' + reviewer + ' FROM ratings'
+                for row in conn.execute(query):
+                    ratings.setdefault(row[0], {})[row[1]] = dict(
+                        score=row[2], note=row[3], state=row[4], reviewer=row[5] if reviewer else '')
             if 'changes' in tables:
                 columns = {row[1] for row in conn.execute('PRAGMA table_info(changes)')}
                 has_recheck = 'recheck' in columns
@@ -50,6 +54,8 @@ def report(project, min_scores=None, min_pairs=5):
     batches = defaultdict(lambda: dict(total=0, judged=0, evidence=0))
     judged = yes = pass_gate = 0
     dimension_rated = defaultdict(int)
+    system_rated = defaultdict(int)
+    system_gate_items = 0
     evidence_ids = {key for key in auto if key in known}
     for item in items:
         row = batches[item.get('batch', '')]
@@ -65,9 +71,13 @@ def report(project, min_scores=None, min_pairs=5):
                 yes += 1
                 if all((decisions.get(dim) or {}).get('score', -1) >= floor for dim, floor in min_scores.items()):
                     pass_gate += 1
+                    if any((decisions.get(dim) or {}).get('reviewer') == '系统' for dim in min_scores):
+                        system_gate_items += 1
         for dimension, value in decisions.items():
             if value.get('state') == 'rated':
                 dimension_rated[dimension] += 1
+                if value.get('reviewer') == '系统':
+                    system_rated[dimension] += 1
     coverage = {}
     for dimension in dimensions:
         bodies = [auto[key][dimension] for key in auto if key in known and isinstance(auto[key], dict)
@@ -85,7 +95,7 @@ def report(project, min_scores=None, min_pairs=5):
         for dimension, value in rows.items():
             automatic = latest.get((item, dimension))
             score = automatic.get('score') if isinstance(automatic, dict) else None
-            if value.get('state') == 'rated' and type(score) is int:
+            if value.get('state') == 'rated' and value.get('reviewer') != '系统' and type(score) is int:
                 calibration[dimension] += 1
     flips = {change['item'] for change in changes
              if change.get('recheck') and change.get('dimension') == 'likeness'
@@ -106,10 +116,15 @@ def report(project, min_scores=None, min_pairs=5):
         warnings.append(f'复核记录只有 {recheck_rows} 条，不足以判断稳定性')
     if flips:
         warnings.append(f'{len(flips)} 项盲复核翻转了像/不像，需要第三条判断或重审')
+    if system_gate_items:
+        warnings.append(f'{system_gate_items} 条通过门槛的样片使用了系统默认分；需要纯人工门槛时配置 generated.require_human')
+    human_rated = {dim: dimension_rated[dim] - system_rated.get(dim, 0) for dim in dimension_rated}
     return dict(project=data.get('title', ''), path=str(root), items=len(items), judged=judged,
-                likeness_yes=yes, dimension_rated=dict(dimension_rated),
+                likeness_yes=yes, dimension_rated=dict(dimension_rated), human_rated=human_rated,
+                system_rated=dict(system_rated),
                 evidence_items=evidence_items, coverage=coverage, batches=dict(sorted(batches.items())),
-                gate=dict(min_scores=min_scores, likeness_yes=yes, pass_gate=pass_gate),
+                gate=dict(min_scores=min_scores, likeness_yes=yes, pass_gate=pass_gate,
+                          system_default_items=system_gate_items),
                 calibration_pairs=dict(calibration), recheck=dict(rows=recheck_rows, flipped_items=sorted(flips)),
                 warnings=warnings)
 
@@ -125,9 +140,13 @@ def text(result):
         f"{batch} 判断 {row['judged']}/{row['total']}，证据 {row['evidence']}/{row['total']}"
         for batch, row in result['batches'].items()))
     if result['calibration_pairs']:
-        lines.append('校准配对：' + '，'.join(f'{dim} {n}' for dim, n in result['calibration_pairs'].items()))
+        lines.append('校准配对（不含系统默认）：' + '，'.join(
+            f'{dim} {n}' for dim, n in sorted(result['calibration_pairs'].items())))
     else:
         lines.append('校准配对：0（还不能校准 AI）')
+    if result['system_rated']:
+        lines.append('系统默认分：' + '，'.join(
+            f'{dim} {n}' for dim, n in sorted(result['system_rated'].items())))
     lines.append(f"复核：{result['recheck']['rows']} 行，翻转像/不像 {len(result['recheck']['flipped_items'])} 项")
     for warning in result['warnings']:
         lines.append('注意：' + warning)

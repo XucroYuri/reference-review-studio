@@ -40,6 +40,7 @@ The review export is feedback, not a dataset: it has decisions and AI evidence, 
 | `project` | Review project directory (`project.json`, `auto.json`, `reviews.sqlite3`). Optional if album manifests are supplied. |
 | `generated.require_likeness` | Default `true`: only `像` decisions are eligible. Set `false` only for a deliberately unlabeled pool. |
 | `generated.require_stable` | Default `false`. When `true`, a sample whose blind re-check flipped the `像/不像` decision is skipped as `unstable_likeness` until a clearer decision is recorded. |
+| `generated.require_human` | Dimensions that must carry a human rating, not a system default. `min_scores` otherwise accepts any rated row, including desk-written `系统` rows for dimensions with integer AI evidence. List those dimensions here (for example `["face"]`) when the gate must be purely human. 技术瑕疵 is never auto-filled. |
 | `generated.min_scores` | Human star floors, e.g. `{"artifacts": 3}`. A missing or `待复核` score skips the sample with a reason. |
 | `generated.caption` | `title`, `prompt`, `structured` or `none`. `structured` composes role, framing, pose, expression, wardrobe and scene from the review item's checks when present and strips image tokens and reference boilerplate; `prompt` copies raw text and still contains image tokens. |
 | `real.manifests` | Album desk `manifest.jsonl` paths (schema 2 with hashes). Repeat for several exports. |

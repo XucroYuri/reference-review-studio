@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id);
 const busy = new Set(['discovering', 'processing', 'exporting']);
 const labels = {discovering:'正在查找相册与图片', processing:'正在检测人脸并计算方裁', exporting:'正在导出', ready:'完成', failed:'失败', interrupted:'已中断'};
 let state = {libraries:[], jobs:[]}, albums = [], folder, visiblePage = 0, hiddenPage = 0, revision = 0, editorRow, timer, loadedCount = 0;
+const drafts = new Map();
 const el = (tag, text, cls) => {
   const n = document.createElement(tag);
   if (text !== undefined) n.textContent = text;
@@ -94,6 +95,9 @@ function pageNav(id, current, total, size, change) {
 }
 async function load() {
   const version = ++revision;
+  const focused = document.activeElement;
+  const focusId = focused?.dataset?.noteId || null;
+  const focusStart = focusId ? focused.selectionStart : null;
   const library=$('library').value, album=$('album').value;
   $('album-title').textContent=album==='.' ? '根目录' : album || '选择图库开始';
   if (!library || !album) {
@@ -106,6 +110,13 @@ async function load() {
   if (version!==revision) return;
   if (visiblePage && !result.items.length){visiblePage--;return load();}
   $('photos').replaceChildren(...result.items.map(photo));
+  if (focusId) {
+    const restored = $('photos').querySelector(`input[data-note-id="${focusId}"]`);
+    if (restored) {
+      restored.focus({preventScroll:true});
+      if (focusStart !== null) restored.setSelectionRange(focusStart, focusStart);
+    }
+  }
   $('album-count').textContent=`${result.visible} 张可用预览 · ${result.hidden} 张折叠`;
   if (!result.items.length) $('photos').append(el('p','本页没有可用图片。'));
   pageNav('visible-nav',visiblePage,result.visible,result.page_size,p=>{visiblePage=p;return load();});
@@ -126,17 +137,21 @@ function photo(row) {
   if (row.reason_label) title.append(el('p',row.reason_label));
   const frame=el('div',undefined,'album-pair');
   const actions=el('div',undefined,'photo-actions');
-  const note=el('input');note.placeholder='标注或折叠理由';note.maxLength=4000;note.value=row.note;
+  const note=el('input');note.placeholder='标注或折叠理由';note.maxLength=4000;
+  note.dataset.noteId=String(row.id);
+  note.value=drafts.has(String(row.id)) ? drafts.get(String(row.id)) : row.note;
+  note.addEventListener('input',()=>drafts.set(String(row.id),note.value));
   note.setAttribute('aria-label',`${name} 标注`);
   async function save(data,reload=false) {
     await api('choose',null,{id:row.id,note:note.value,...data});
+    drafts.delete(String(row.id));
     tell('已保存'); await list(false,reload);
   }
   for (const [mode,label,key] of [['crop','胸肩以上方裁','crop_pick'],['full','原图','full_pick']]) {
     const figure=el('figure');
     const available=Boolean(row.width && (mode==='full'||row.box));
     if (available) {
-      const pic=el('img');pic.loading='lazy';pic.decoding='async';pic.src=media(row,mode);pic.alt=label;
+      const pic=el('img');pic.loading='lazy';pic.decoding='async';pic.alt=label;pic.onload=()=>pic.classList.add('loaded');pic.src=media(row,mode);
       const zoom=button(undefined,()=>openEditor(row,mode==='crop'));zoom.setAttribute('aria-label',`查看${label}`);zoom.append(pic);figure.append(zoom);
     } else figure.append(el('div',row.width?'等待设置方裁':'无法读取','no-crop'));
     const pick=el('input');pick.type='checkbox';pick.checked=Boolean(row[key]);pick.disabled=!available;
