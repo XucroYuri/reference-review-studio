@@ -1,6 +1,6 @@
 # Reference Review Studio
 
-本地评审基于参考图生成的角色训练集。全屏并排查看生成图和参考图，按批次、角色或关键词找图。每张图先按一次 `Y`/`N`（或空格待判断）做整体决定；系统只在仍待审、且已有整数 AI 证据的维度上写入「系统」初值，人工改分永远优先。其余细节收进按需面板，再将复核记录导回下一轮实验。Local-first, no account required. The review UI is in Simplified Chinese.
+本地评审基于参考图生成的角色训练集。全屏并排查看生成图和参考图，按批次、角色或关键词找图。每张图按一次 `1`–`5` 做一个五级偏好决定：`1 很像/喜欢`、`2 有些像/不喜欢`、`3 有点儿像/可选`、`4 不够像/不喜欢`、`5 完全不像/很不喜欢`。它同时表达身份相似度和观感偏好；系统只在仍待审、且已有整数 AI 证据的维度上写入「系统」初值，人工改分永远优先。其余细节收进按需面板，再将复核记录导回下一轮实验。Local-first, no account required. The review UI is in Simplified Chinese.
 
 ## Quick start
 
@@ -12,7 +12,7 @@ python3 examples/make_demo.py .local/demo
 python3 app.py --project .local/demo
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. The desk is keyboard-first: `y`/`n` decisions auto-advance, `space` records 待判断, `←`/`→` move between samples, `D` opens dimensions (`0`–`5`, `X` N/A, `A` adopt AI), `I` details, `Q` queue, `,` filters/settings, `⌘K`/`Ctrl+K` command palette, `U` undo. Writes stay queued per item/dimension rather than dropped, and the queue uses bounded JPEG thumbnails while the comparison keeps full resolution. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. The desk is keyboard-first: `1`–`5` records the five-level preference and auto-advances; level 2 opens an optional reason strip (`1` 显老, `2` 表情改变, `3` 皱纹/肤质, `4` 妆造/风格, `5` 其他, `Enter`/`Space` 只记录, `Esc` 取消), `←`/`→` move between samples, `D` opens dimensions (`0`–`5`, `X` N/A, `A` adopt AI), `I` details, `Q` queue, `,` filters/settings, `⌘K`/`Ctrl+K` command palette, `U` undo. Writes stay queued per item/dimension rather than dropped, and the queue uses bounded JPEG thumbnails while the comparison keeps full resolution. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
 
 ## Review your own batches
 
@@ -62,7 +62,7 @@ The report shows judged counts per batch, evidence coverage per dimension, which
 
 ## Check whether AI evidence agrees with you
 
-Automatic scores are evidence, not labels. For label stability use `--recheck-rate` and `R` to blind re-check sampled items, then `tools/self_agreement.py` on the export.  After a review pass, compare them with the human decisions before trusting or refitting them:
+Automatic scores are evidence, not labels. For label stability use `--recheck-rate`; sampled items open blind automatically, then `tools/self_agreement.py` on the export.  After a review pass, compare them with the human decisions before trusting or refitting them:
 
 ```sh
 curl -s http://127.0.0.1:8765/api/export -o feedback.json

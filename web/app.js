@@ -19,6 +19,8 @@ let active = null;
 let refIndex = 0;
 let blind = false;
 let compactView = 'gen';
+let aestheticOpen = false;
+let preferencePending = new Map();
 let mode = 'judge';
 let openPanel = null;
 let panelReturnFocus = null;
@@ -28,10 +30,7 @@ let paletteIndex = 0;
 const imageState = { item: null, main: 'idle', ref: 'idle' };
 let imageBust = 0;
 const lastEdits = [];
-const pendingLikeness = new Map();
 const pendingVerdicts = new Map();
-const likenessGeneration = new Map();
-let lastVerdict = null;
 const chains = new Map();
 let inflight = 0;
 let advanceTimer = null;
@@ -48,6 +47,10 @@ const applicable = (item, dim) => item?.applicability?.[dim] !== false;
 const blindActive = item => Boolean(blind && item?.recheck);
 const reviewerName = () => $('reviewer').value.trim();
 const likenessOf = item => localOf(item, 'likeness');
+const aestheticOf = item => localOf(item, 'aesthetic');
+const AESTHETIC_REASONS = ['显老', '表情改变', '皱纹/肤质', '妆造/风格', '其他'];
+const PREFERENCE_LABELS = {1: '很像 · 喜欢', 2: '有些像 · 不喜欢', 3: '有点儿像 · 可选', 4: '不够像 · 不喜欢', 5: '完全不像 · 很不喜欢'};
+const preferenceOf = item => localOf(item, 'preference');
 const likenessLabel = judgment => judgment?.score === 1 ? '像' : judgment?.score === 0 ? '不像' : '待判断';
 
 function setLocal(item, dim, value) {
@@ -58,6 +61,17 @@ function setLocal(item, dim, value) {
 function humanNote(item, dim) {
   const row = localOf(item, dim);
   return row && row.reviewer !== '系统' ? (row.note || '') : '';
+}
+
+function derivedPreference(item) {
+  const row = preferenceOf(item);
+  if (row && Number.isInteger(row.score) && row.score >= 1 && row.score <= 5) return row.score;
+  const likeness = likenessOf(item);
+  if (!likeness || likeness.state === 'pending') {
+    return likeness ? 3 : null;
+  }
+  if (likeness.score === 1) return aestheticOf(item)?.score === 0 ? 2 : 1;
+  return aestheticOf(item)?.score === 0 ? 4 : 5;
 }
 
 function judgedCount() {
@@ -123,6 +137,7 @@ function togglePanel(name) {
 
 function showPanel(name) {
   cancelAdvance();
+  if (aestheticOpen) closeReasonBar(false);
   if (!$('lightbox').hidden) closeLightbox(true);
   if (!openPanel) {
     const current = document.activeElement;
@@ -348,54 +363,128 @@ function cycleReference(delta = 1) {
   switchCompactView('ref');
 }
 
-/* ---------- verdict dock ---------- */
+/* ---------- preference dock ---------- */
 
 function renderDock() {
-  const judgment = active ? likenessOf(active) : null;
   const hidden = blindActive(active);
-  for (const button of document.querySelectorAll('.verdict')) {
-    const raw = button.dataset.verdict;
-    const score = raw === 'null' ? null : Number(raw);
-    const selected = Boolean(judgment) && !hidden && (judgment.score ?? null) === score;
+  const level = aestheticOpen ? 2 : (active ? derivedPreference(active) : null);
+  for (const button of document.querySelectorAll('.verdict[data-preference]')) {
+    const selected = !hidden && Number(button.dataset.preference) === level;
     button.setAttribute('aria-pressed', String(selected));
     button.disabled = !judgmentReady();
   }
 }
 
-function decideLikeness(score) {
+function decidePreference(level) {
   if (!active || !judgmentReady()) { toast('等样片加载完成再判断', { duration: 1600 }); return; }
-  const item = active;
-  if (lastVerdict && lastVerdict.item === item.id && lastVerdict.score === score
-      && performance.now() - lastVerdict.at < 700) {
-    cancelAdvance();
-    lastVerdict = null;
-    undoLast();
-    return;
-  }
-  const key = score === null ? 'null' : String(score);
-  if (pendingLikeness.get(item.id) === key) { setStatus('保存中…', { persist: true }); return; }
-  const generation = (likenessGeneration.get(item.id) || 0) + 1;
-  likenessGeneration.set(item.id, generation);
-  pendingLikeness.set(item.id, key);
-  const note = humanNote(item, 'likeness');
-  const state = score === null ? 'pending' : 'rated';
-  const label = score === 1 ? '像' : score === 0 ? '不像' : '待判断';
-  const outcome = save(item, 'likeness', score, state, note);
-  pendingVerdicts.set(item.id, outcome);
+  if (level === 2) { openReasonBar(); return; }
+  savePreference(level, '');
+}
+
+function openReasonBar() {
+  if (!active || !judgmentReady()) { toast('等样片加载完成再判断', { duration: 1600 }); return; }
+  if (aestheticOpen) { closeReasonBar(); return; }
+  cancelAdvance();
+  aestheticOpen = true;
+  mode = 'aesthetic';
   renderDock();
-  outcome.then(ok => {
-    if (likenessGeneration.get(item.id) !== generation) return;
-    pendingLikeness.delete(item.id);
-    likenessGeneration.delete(item.id);
-    pendingVerdicts.delete(item.id);
-    if (!ok) return;
-    lastVerdict = { item: item.id, score, at: performance.now() };
-    if (score === 1 && $('auto-fill').checked) autofillItem(item);
-    if (active === item && mode === 'judge' && !openPanel) {
-      toast(`已记录 · ${label}`, { duration: 2600, action: { label: '撤销', run: undoLast } });
-      scheduleAdvance();
+  const bar = $('aesthetic-bar');
+  bar.hidden = false;
+  void bar.offsetWidth;
+  bar.classList.add('open');
+  const first = bar.querySelector('.reason');
+  if (first) first.focus({ preventScroll: true });
+}
+
+function closeReasonBar(restore = true) {
+  if (!aestheticOpen) return;
+  aestheticOpen = false;
+  mode = 'judge';
+  renderDock();
+  const bar = $('aesthetic-bar');
+  bar.classList.remove('open');
+  setTimeout(() => { if (!bar.classList.contains('open')) bar.hidden = true; }, 190);
+  if (restore) document.activeElement?.blur?.();
+}
+
+function confirmReason(reason) {
+  closeReasonBar(false);
+  document.activeElement?.blur?.();
+  savePreference(2, reason);
+}
+
+async function savePreference(level, reason = '') {
+  if (!active || !judgmentReady()) return;
+  cancelAdvance();
+  const item = active;
+  const key = `${level}|${reason}`;
+  if (preferencePending.has(item.id)) { setStatus('保存中…', { persist: true }); return; }
+  preferencePending.set(item.id, key);
+  const previous = { preference: localOf(item, 'preference'), likeness: localOf(item, 'likeness'), aesthetic: localOf(item, 'aesthetic') };
+  const likenessScore = level <= 2 ? 1 : level >= 4 ? 0 : null;
+  const likenessState = likenessScore === null ? 'pending' : 'rated';
+  const aestheticScore = level === 2 ? 0 : 1;
+  setLocal(item, 'preference', { score: level, note: reason, state: 'rated', reviewer: reviewerName(), updated: '' });
+  setLocal(item, 'likeness', { score: likenessScore, note: '', state: likenessState, reviewer: reviewerName(), updated: '' });
+  setLocal(item, 'aesthetic', { score: aestheticScore, note: reason, state: 'rated', reviewer: reviewerName(), updated: '' });
+  renderDock();
+  inflight += 1;
+  setStatus('保存中…', { persist: true });
+  const payload = { item: item.id, level, reason, reviewer: reviewerName(), recheck: blindActive(item) };
+  const request = enqueue(`${item.id}|preference`, async () => {
+    const response = await fetch('/api/preference', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      let message = `保存失败（HTTP ${response.status}）`;
+      try { message = (await response.json()).error || message; } catch {}
+      throw new Error(message);
     }
+    return response.json();
   });
+  pendingVerdicts.set(item.id, request.then(() => true, () => false));
+  try {
+    const data = await request;
+    inflight -= 1;
+    pendingVerdicts.delete(item.id);
+    preferencePending.delete(item.id);
+    for (const dim of ['preference', 'likeness', 'aesthetic']) {
+      const row = data[dim];
+      if (row) setLocal(item, dim, { score: row.score, note: row.note || '', state: row.state, reviewer: row.reviewer || '', updated: row.updated || '' });
+    }
+    const written = Array.isArray(data.written) && data.written.length ? data.written : ['preference'];
+    lastEdits.push({ item, dims: written });
+    if (written.includes('likeness') && likenessState === 'rated' && item.recheck) {
+      item.recheck = false;
+      blind = false;
+      $('recheck-pill').hidden = true;
+      toast('复核完成 · 已记录新判断', { duration: 1600 });
+    }
+    if (likenessScore === 1 && $('auto-fill').checked) autofillItem(item);
+    updateProgress();
+    updateMeta();
+    renderDock();
+    refreshQueueRow(item);
+    if (openPanel === 'info') renderInfo();
+    if (inflight === 0) setStatus('', {});
+    if (item === active) {
+      const label = PREFERENCE_LABELS[level];
+      toast(`已记录 · ${label}${reason ? ' · ' + reason : ''}`, {
+        duration: 2600, action: { label: '撤销', run: undoLast } });
+      if (mode === 'judge' && !openPanel) scheduleAdvance();
+    }
+  } catch (error) {
+    inflight -= 1;
+    pendingVerdicts.delete(item.id);
+    preferencePending.delete(item.id);
+    setLocal(item, 'preference', previous.preference);
+    setLocal(item, 'likeness', previous.likeness);
+    setLocal(item, 'aesthetic', previous.aesthetic);
+    renderDock();
+    updateProgress();
+    setStatus('未保存', {});
+    toast(`保存失败 · ${error.message}`, { error: true, action: { label: '重试', run: () => savePreference(level, reason) } });
+  }
 }
 
 async function autofillItem(item) {
@@ -469,7 +558,7 @@ function save(item, dim, score, state, note) {
   const run = enqueue(`${item.id}|${dim}`, () => persist(payload));
   run.then(() => {
     inflight -= 1;
-    lastEdits.push({ item, dim });
+    lastEdits.push({ item, dims: [dim] });
     if (lastEdits.length > 40) lastEdits.shift();
     if (recheck && dim === 'likeness') {
       item.recheck = false;
@@ -510,7 +599,6 @@ function refreshDimensionView(dim) {
 
 async function undoLast() {
   cancelAdvance();
-  lastVerdict = null;
   const pending = active ? pendingVerdicts.get(active.id) : null;
   if (pending) {
     setStatus('保存中…', { persist: true });
@@ -518,25 +606,37 @@ async function undoLast() {
     cancelAdvance();
     if (!ok) { setStatus('未保存', {}); toast('保存失败 · 无法撤销', { error: true, duration: 1800 }); return; }
   }
-  const last = lastEdits.pop();
-  if (!last) { toast('没有可撤销的操作', { duration: 1500 }); return; }
-  const { item, dim } = last;
+  const action = lastEdits.pop();
+  if (!action) { toast('没有可撤销的操作', { duration: 1500 }); return; }
+  const { item, dims } = action;
   const target = items.indexOf(item);
   if (target >= 0 && target !== index) goTo(target, { animate: true });
+  const remaining = [...dims];
   try {
-    const response = await fetch('/api/undo', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ item: item.id, dimension: dim, reviewer: reviewerName() }),
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    if (data.state === 'pending' && data.score === null && !data.note) setLocal(item, dim, null);
-    else setLocal(item, dim, { score: data.score, note: data.note || '', state: data.state, reviewer: data.reviewer ?? reviewerName(), updated: '' });
-    if (dim === 'likeness') renderDock(); else refreshDimensionView(dim);
+    while (remaining.length) {
+      const dim = remaining[0];
+      const response = await fetch('/api/undo', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item: item.id, dimension: dim, reviewer: reviewerName() }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      if (data.state === 'pending' && data.score === null && !data.note) setLocal(item, dim, null);
+      else setLocal(item, dim, { score: data.score, note: data.note || '', state: data.state, reviewer: data.reviewer ?? reviewerName(), updated: '' });
+      remaining.shift();
+      if (dim === 'likeness') renderDock();
+      else if (dim === 'aesthetic') { renderDock(); updateMeta(); }
+      else refreshDimensionView(dim);
+    }
     updateProgress();
-    toast(`已撤销 · ${dim === 'likeness' ? '整体判断' : (project.dimensions[dim]?.[0] || dim)}`, { duration: 1800 });
+    renderDock();
+    updateMeta();
+    const labels = dims.map(dim => dim === 'preference' ? '五级偏好'
+      : dim === 'likeness' ? '身份判断' : dim === 'aesthetic' ? '观感标记'
+      : (project.dimensions[dim]?.[0] || dim));
+    toast(`已撤销 · ${labels.join('、')}`, { duration: 1800 });
   } catch (error) {
-    lastEdits.push(last);
+    if (remaining.length) lastEdits.push({ item, dims: remaining });
     toast(`撤销失败 · ${error.message}`, { error: true });
   }
 }
@@ -551,6 +651,7 @@ function goTo(nextIndex, options = {}) {
   active = items[index];
   refIndex = 0;
   blind = Boolean(active.recheck);
+  if (aestheticOpen) closeReasonBar(false);
   compactView = 'gen';
   $('stage').dataset.view = compactView;
   cancelAdvance();
@@ -594,7 +695,8 @@ function updateMeta() {
   const coverage = project.coverage || { items: 0, total: project.items.length, dimensions: {} };
   const judged = judgedCount();
   const meta = $('settings-meta');
-  if (meta) meta.textContent = `已判断 ${judged}/${project.items.length} · AI 证据 ${coverage.items}/${coverage.total} · 本批 ${active ? `${index + 1}/${items.length}` : '—'}`;
+  const labelled = project.items.filter(item => derivedPreference(item) !== null).length;
+  if (meta) meta.textContent = `已判断 ${judged}/${project.items.length} · 偏好标注 ${labelled} · AI 证据 ${coverage.items}/${coverage.total} · 本批 ${active ? `${index + 1}/${items.length}` : '—'}`;
 }
 
 /* ---------- filters ---------- */
@@ -604,11 +706,13 @@ function filterItems() {
   const query = $('search').value.trim().toLowerCase();
   const batch = $('batch').value;
   const role = $('role').value;
-  const likeness = $('likeness-filter').value;
+  const preferenceFilter = $('preference-filter').value;
   return project.items.filter(item => {
     if (batch && item.batch !== batch) return false;
     if (role && item.role !== role) return false;
-    if (likeness && likenessLabel(likenessOf(item)) !== likeness) return false;
+    const preference = derivedPreference(item);
+    if (preferenceFilter === 'unmarked' && preference !== null) return false;
+    if (preferenceFilter && preferenceFilter !== 'unmarked' && String(preference) !== preferenceFilter) return false;
     if (query) {
       const hay = `${item.title || ''} ${item.id || ''} ${item.prompt || ''} ${item.batch || ''} ${item.role || ''}`.toLowerCase();
       if (!hay.includes(query)) return false;
@@ -650,7 +754,7 @@ function renderQueue() {
       $('search').value = '';
       $('batch').value = '';
       $('role').value = '';
-      $('likeness-filter').value = '';
+      $('preference-filter').value = '';
       applyFilters();
       renderQueue();
       focusQueueRow();
@@ -671,7 +775,7 @@ function renderQueue() {
     image.alt = '';
     const box = el('span', 'qi');
     box.append(el('span', 'idx', `${position + 1}`), el('span', 't', item.title || item.id),
-      el('span', 'v', item.recheck ? '需复核' : likenessLabel(likenessOf(item))));
+      el('span', 'v', queueVerdict(item)));
     row.append(image, box);
     row.classList.toggle('picked', position === queueCursor);
     row.addEventListener('click', () => { queueCursor = position; selectFromQueue(); });
@@ -689,12 +793,17 @@ function updateQueueSelection() {
   }
   scrollQueue();
 }
+function queueVerdict(item) {
+  if (item.recheck) return '需复核';
+  const level = derivedPreference(item);
+  return level ? PREFERENCE_LABELS[level] : '未判断';
+}
 function refreshQueueRow(item) {
   if (openPanel !== 'queue') return;
   const row = $('queue-list').children[items.indexOf(item)];
   if (!row) return;
   const verdict = row.querySelector('.v');
-  if (verdict) verdict.textContent = `${likenessLabel(likenessOf(item))}${item.recheck ? ' · 需复核' : ''}`;
+  if (verdict) verdict.textContent = queueVerdict(item);
 }
 function scrollQueue() {
   const list = $('queue-list');
@@ -896,6 +1005,17 @@ function renderInfo() {
     }
     section('自动证据', list);
   }
+  const level = derivedPreference(item);
+  if (level && !blindActive(item)) {
+    const pref = preferenceOf(item);
+    const wrap = el('div', 'evidence-row');
+    const header = el('header');
+    header.append(el('strong', '', '偏好'), el('span', '', PREFERENCE_LABELS[level]));
+    wrap.append(header);
+    if (pref?.note) wrap.append(el('div', 'meta-line', `原因 · ${pref.note}`));
+    wrap.append(el('div', 'meta-line', '1–2 视为像，3 待定，4–5 视为不像；审美问题主要落在 2 级。'));
+    section('五级偏好', wrap);
+  }
   const kv = el('div', 'kv');
   const pairs = [
     ['批次', item.batch], ['角色', item.role], ['取景', item.framing ? ({ full: '全身', waist: '腰部以上', chest: '胸部以上', close: '头肩' }[item.framing] || item.framing) : '未标注'],
@@ -936,8 +1056,8 @@ function buildCommands() {
   for (const role of [...new Set(project.items.map(item => item.role).filter(Boolean))]) {
     commands.push({ label: `角色：${role}`, run: () => { $('role').value = role; applyFilters(); } });
   }
-  for (const likeness of ['像', '不像', '待判断']) {
-    commands.push({ label: `判断：${likeness}`, run: () => { $('likeness-filter').value = likeness; applyFilters(); } });
+  for (const [level, label] of Object.entries(PREFERENCE_LABELS)) {
+    commands.push({ label: `偏好：${label}`, run: () => { $('preference-filter').value = level; applyFilters(); } });
   }
   const query = $('palette-input').value.trim().toLowerCase();
   if (query) {
@@ -986,7 +1106,7 @@ function jumpTo(item) {
   if (!items.includes(item)) {
     $('batch').value = '';
     $('role').value = '';
-    $('likeness-filter').value = '';
+    $('preference-filter').value = '';
     $('search').value = '';
     applyFilters({ keep: item });
   }
@@ -1055,6 +1175,12 @@ function trapFocus(event, node) {
   }
 }
 
+document.addEventListener('click', event => {
+  if (aestheticOpen && !event.target.closest?.('#aesthetic-bar')) {
+    closeReasonBar(false);
+  }
+}, true);
+
 document.addEventListener('keydown', event => {
   const key = event.key;
   if (!project) return;
@@ -1062,11 +1188,16 @@ document.addEventListener('keydown', event => {
     const target = mode === 'lightbox' ? $('lightbox') : panelNodes()[openPanel];
     if (target) { trapFocus(event, target); return; }
   }
-  const verdictKey = key === 'y' || key === 'Y' || key === 'n' || key === 'N' || key === ' ';
-  if (!verdictKey && !isTyping(event.target)) cancelAdvance();
+  if (!isTyping(event.target)) cancelAdvance();
   if ((event.metaKey || event.ctrlKey)) {
     if (key.toLowerCase() === 'k') { event.preventDefault(); showPanel('palette'); return; }
     if (key.toLowerCase() === 'z' && mode === 'judge' && !isTyping(event.target)) { event.preventDefault(); undoLast(); }
+    return;
+  }
+  if (mode === 'aesthetic') {
+    if (key === 'Escape' || key.toLowerCase() === 'a') { event.preventDefault(); closeReasonBar(); return; }
+    if (/^[1-5]$/.test(key)) { event.preventDefault(); confirmReason(AESTHETIC_REASONS[Number(key) - 1]); return; }
+    if (key === 'Enter' || key === ' ') { event.preventDefault(); confirmReason(''); return; }
     return;
   }
   if (mode === 'palette') {
@@ -1105,9 +1236,10 @@ document.addEventListener('keydown', event => {
       && event.target.closest('button, a, select, input, textarea')) return;
 
   switch (key) {
-    case 'y': case 'Y': event.preventDefault(); if (!event.repeat) decideLikeness(1); break;
-    case 'n': case 'N': event.preventDefault(); if (!event.repeat) decideLikeness(0); break;
-    case ' ': event.preventDefault(); if (!event.repeat) decideLikeness(null); break;
+    case '1': case '2': case '3': case '4': case '5':
+      event.preventDefault();
+      if (!event.repeat) decidePreference(Number(key));
+      break;
     case 'ArrowRight': case 'ArrowDown': event.preventDefault(); cancelAdvance(); move(1); break;
     case 'ArrowLeft': case 'ArrowUp': event.preventDefault(); cancelAdvance(); move(-1); break;
     case 'q': case 'Q': event.preventDefault(); togglePanel('queue'); break;
@@ -1169,22 +1301,27 @@ function boot() {
   $('compare').addEventListener('click', () => {
     switchCompactView(compactView === 'ref' ? 'gen' : 'ref');
   });
+  for (const button of document.querySelectorAll('#aesthetic-bar .reason[data-reason]')) {
+    button.addEventListener('click', () => confirmReason(button.dataset.reason));
+  }
+  $('aesthetic-cancel').addEventListener('click', () => closeReasonBar());
   $('toast-action').addEventListener('click', () => {
     const retry = toastRetry;
     toastRetry = null;
     hideToast();
     retry?.();
   });
-  for (const button of document.querySelectorAll('.verdict')) {
+  for (const button of document.querySelectorAll('.verdict[data-preference]')) {
     button.addEventListener('click', () => {
-      decideLikeness(button.dataset.verdict === 'null' ? null : Number(button.dataset.verdict));
+      if (aestheticOpen) closeReasonBar(false);
+      decidePreference(Number(button.dataset.preference));
       button.blur();
     });
   }
   $('chip-na').addEventListener('click', markChipNA);
   $('chip-ai').addEventListener('click', adoptChipAI);
 
-  for (const control of ['search', 'batch', 'role', 'likeness-filter']) {
+  for (const control of ['search', 'batch', 'role', 'preference-filter']) {
     $(control).addEventListener('input', () => { cancelAdvance(); applyFilters(); });
     $(control).addEventListener('change', () => { cancelAdvance(); applyFilters(); });
   }
@@ -1215,6 +1352,7 @@ function boot() {
     if (event.target.id !== 'lightbox-img') closeLightbox();
   });
   $('lightbox-close').addEventListener('click', event => { event.stopPropagation(); closeLightbox(); });
+  window.addEventListener('resize', () => { if (aestheticOpen) closeReasonBar(false); });
   matchMedia('(max-width:760px)').addEventListener('change', event => {
     $('stage').classList.toggle('compact', event.matches);
   });

@@ -60,6 +60,17 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result['judged'], 0)
         self.assertTrue(any('还没有任何整体判断' in warning for warning in result['warnings']))
 
+    def test_aesthetic_dislike_is_reported_outside_similarity_dimensions(self):
+        with sqlite3.connect(self.root / 'reviews.sqlite3') as conn:
+            conn.execute("INSERT OR REPLACE INTO ratings(item,dimension,score,note,state,reviewer) "
+                         "VALUES('a','aesthetic',0,'显老','rated','小林')")
+        result = report(self.root)
+        self.assertEqual(result['aesthetic']['total'], 1)
+        self.assertEqual(result['aesthetic']['reasons'], {'显老': 1})
+        self.assertNotIn('aesthetic', result['dimension_rated'])
+        self.assertEqual(result['aesthetic']['items'][0]['id'], 'a')
+        self.assertIn('审美不喜欢：1 条', text(result))
+
     def test_system_defaults_are_visible_and_not_used_for_calibration(self):
         with sqlite3.connect(self.root / 'reviews.sqlite3') as conn:
             conn.execute("UPDATE ratings SET reviewer='系统' WHERE item='a' AND dimension IN ('pose','artifacts')")

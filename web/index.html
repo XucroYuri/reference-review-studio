@@ -60,13 +60,25 @@
   </section>
 
   <footer class="dock" id="dock">
-    <div class="status" id="status" role="status" aria-live="polite"></div>
-    <div class="verdicts" role="group" aria-label="整体判断">
-      <button class="verdict" data-verdict="1" aria-pressed="false"><span>像</span><kbd>Y</kbd></button>
-      <button class="verdict" data-verdict="0" aria-pressed="false"><span>不像</span><kbd>N</kbd></button>
-      <button class="verdict" data-verdict="null" aria-pressed="false"><span>待判断</span><kbd>空格</kbd></button>
+    <div class="aesthetic-bar" id="aesthetic-bar" role="group" aria-label="审美问题" hidden>
+      <span class="aesthetic-title">有些像，但不喜欢？</span>
+      <button class="reason" data-reason="显老"><b>1</b> 显老</button>
+      <button class="reason" data-reason="表情改变"><b>2</b> 表情改变</button>
+      <button class="reason" data-reason="皱纹/肤质"><b>3</b> 皱纹/肤质</button>
+      <button class="reason" data-reason="妆造/风格"><b>4</b> 妆造/风格</button>
+      <button class="reason" data-reason="其他"><b>5</b> 其他</button>
+      <button class="reason reason-plain" data-reason="">只记录</button>
+      <button class="reason reason-cancel" id="aesthetic-cancel">取消</button>
     </div>
-    <p class="hint" id="hint"><kbd>D</kbd> 维度 <kbd>I</kbd> 详情 <kbd>←</kbd><kbd>→</kbd> 切换 <kbd>U</kbd> 撤销 <kbd>?</kbd> 全部按键</p>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <div class="verdicts preference-scale" role="group" aria-label="像与观感偏好，1 最好，5 最差">
+      <button class="verdict pref" data-preference="1" aria-pressed="false"><kbd>1</kbd><span>很像<small>喜欢</small></span></button>
+      <button class="verdict pref" data-preference="2" aria-pressed="false"><kbd>2</kbd><span>有些像<small>不喜欢</small></span></button>
+      <button class="verdict pref" data-preference="3" aria-pressed="false"><kbd>3</kbd><span>有点儿像<small>可选</small></span></button>
+      <button class="verdict pref" data-preference="4" aria-pressed="false"><kbd>4</kbd><span>不够像<small>不喜欢</small></span></button>
+      <button class="verdict pref" data-preference="5" aria-pressed="false"><kbd>5</kbd><span>完全不像<small>很不喜欢</small></span></button>
+    </div>
+    <p class="hint" id="hint"><kbd>1</kbd>–<kbd>5</kbd> 偏好 <kbd>D</kbd> 维度 <kbd>I</kbd> 详情 <kbd>←</kbd><kbd>→</kbd> 切换 <kbd>U</kbd> 撤销 <kbd>?</kbd> 全部按键</p>
   </footer>
 
   <div class="scrim" id="scrim" hidden></div>
@@ -104,8 +116,14 @@
         <label class="field"><span>批次</span><select id="batch"></select></label>
         <label class="field"><span>角色</span><select id="role"></select></label>
       </div>
-      <label class="field"><span>整体判断</span><select id="likeness-filter">
-        <option value="">全部</option><option>待判断</option><option>像</option><option>不像</option>
+      <label class="field"><span>偏好</span><select id="preference-filter">
+        <option value="">全部</option>
+        <option value="1">1 · 很像 / 喜欢</option>
+        <option value="2">2 · 有些像 / 不喜欢</option>
+        <option value="3">3 · 有点儿像 / 可选</option>
+        <option value="4">4 · 不够像 / 不喜欢</option>
+        <option value="5">5 · 完全不像 / 很不喜欢</option>
+        <option value="unmarked">未标偏好</option>
       </select></label>
       <label class="field"><span>评审人</span><input id="reviewer" maxlength="40" placeholder="可选"></label>
       <div class="row switches">
@@ -137,7 +155,7 @@
   <section class="panel sheet help" id="help" role="dialog" aria-modal="true" aria-label="快捷键" hidden>
     <header class="sheet-head"><h2>按键</h2><button class="icon" id="close-help" aria-label="关闭按键（Esc）"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
     <div class="keys">
-      <div><kbd>Y</kbd><span>像</span></div><div><kbd>N</kbd><span>不像</span></div><div><kbd>空格</kbd><span>待判断</span></div>
+      <div><kbd>1</kbd>–<kbd>5</kbd><span>偏好：很像/喜欢 → 完全不像/不喜欢</span></div>
       <div><kbd>←</kbd><kbd>→</kbd><span>上一张 / 下一张</span></div><div><kbd>Q</kbd><span>队列</span></div>
       <div><kbd>D</kbd><span>维度</span></div><div><kbd>I</kbd><span>详情</span></div><div><kbd>,</kbd><span>筛选与设置</span></div>
       <div><kbd>⌘K</kbd><span>命令 / 搜索</span></div><div><kbd>U</kbd><span>撤销上一步</span></div>

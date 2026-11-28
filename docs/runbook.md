@@ -1,44 +1,138 @@
-# Project readiness report
+# Operator runbook: from clone to a verified training set
 
-One command shows what still blocks a trustworthy training set:
+This runbook is the shortest honest path from a fresh clone to a dataset you can train on. It assumes a local gallery of real photos and a ComfyUI-style reference-edit workflow. Nothing here uploads your media: the desk binds to loopback, the scorer runs locally or on your own host, and the dataset builder copies with verification.
+
+## 0. Prerequisites
+
+- Python 3.10+ for the desk and tools. Pillow, OpenCV, onnxruntime and numpy are optional per tool (the review server runs without them; thumbnails fall back to full images).
+- A local SCRFD 10G ONNX checkpoint for the album desk and body measurement (for example insightface `buffalo_l/det_10g.onnx`).
+- Optional: a local multimodal EmbeddingGemma 2 checkpoint and a GPU for automated text-contrast evidence; optional YOLO11n-pose weights for measured body evidence.
+- Your original photos in folders you own, and a reference-edit workflow that writes PNGs with prompt metadata.
+
+## 1. Clone and smoke-test
+
+```sh
+git clone https://github.com/XucroYuri/reference-review-studio.git
+cd reference-review-studio
+python -m unittest discover -s tests -p 'test_*.py'
+python examples/make_demo.py .local/demo
+python app.py --project .local/demo
+```
+
+Open http://127.0.0.1:8765, click through one sample with the keyboard, then press `Ctrl+C`. If the demo works, the UI is functional; everything else is your data.
+
+## 2. Pre-annotate framing, then import your batches
+
+```sh
+python tools/infer_framing.py .local/review/project.json        # dry run: look at framing counts
+python tools/infer_framing.py .local/review/project.json --write
+```
+
+Only explicit camera language is classified; contradictory prompts stay unknown and stay reviewable. `tools/import_comfy.py` creates `project.json` items with seed, image hash, workflow hash and model names from PNG metadata. Keep item IDs stable across re-imports.
+
+## 3. Review
+
+Start the desk with your project, albums and optional re-check sampling:
+
+```sh
+python app.py --project .local/review \
+  --album-root /path/to/photo-libraries \
+  --album-model /path/to/det_10g.onnx \
+  --recheck-rate 0.1 --recheck-seed v1
+```
+
+Workflow rules that keep labels usable:
+
+1. Fill the operator name once in `,` → 筛选与设置.
+2. Per sample: press `1`–`5` and the desk advances:
+   - `1 很像 · 喜欢`
+   - `2 有些像 · 不喜欢` (a reason strip opens; `1`–`5` choose 显老/表情改变/皱纹·肤质/妆造·风格/其他, `Enter`/`Space` records without reason, `Esc` cancels)
+   - `3 有点儿像 · 可选`
+   - `4 不够像 · 不喜欢`
+   - `5 完全不像 · 很不喜欢`
+
+   The level is one ordinal preference label; the desk derives `likeness` as yes for 1–2, pending for 3, no for 4–5. `generated.exclude_aesthetic_dislike` (default `true`) excludes level 2 (`像但不喜欢`) from training; levels 4–5 are already excluded by `likeness = no`. `U` undoes the whole action, including the derived rows.
+3. On levels 1–2, the server fills still-pending dimensions that already have an integer AI score, written with reviewer `系统` and visible in `D` as `系统 4★`. Human edits always replace system rows. There is no automatic artifacts score: rate 技术瑕疵 in `D` when a gate needs it, or add `generated.require_human` to reject system defaults for a dimension.
+4. Inspect only when needed: `D` dimensions (`←`/`→` choose, `0`–`5` score, `X` not applicable, `A` adopt AI), `I` prompt/evidence/hashes, `Q` queue, click the generated image for full size. Mark `不适用` rather than scoring an absent region.
+5. Sampled re-checks open blind automatically (the old decision is hidden); decide again. The re-check is how label stability is measured. Undo the last write with `U` (also offered in the toast).
+
+## 4. Check readiness before believing anything
 
 ```sh
 python tools/project_report.py .local/review --json .local/status.json
+python tools/aesthetic_report.py .local/review --json .local/aesthetic.json
 ```
 
-It reads `project.json`, `auto.json` and `reviews.sqlite3` directly (no server needed) and prints:
+The report must show:
 
-```text
-项目 角色生成评审台：187 项，已判断 10，像 4，默认门槛通过 0（{'artifacts': 3}）
-证据覆盖：face 证据 89（可评分 89），upper_body 证据 108（无星级建议），...，expression 证据 139（无星级建议）
-批次进度：PoseWear 剧情姿势 0/88，多角度基线 8/30，...
-校准配对：0（还不能校准 AI）
-复核：0 行，翻转像/不像 0 项
-注意：已批准样片里没有一条满足默认星级门槛（瑕疵 >= 3.0）
-注意：没有自动证据的维度：upper_body、waist_hips、legs、artifacts
-注意：没有「人工星级 + AI 证据」配对，校准和偏好方向尚不可用
-```
+- every batch with `判断 == 总数` before a dataset pass is considered complete;
+- `默认门槛通过 > 0` — approved samples must also meet the star floors you plan to use;
+- no missing evidence dimensions unless you accept manual judgments there;
+- `校准配对 > 0` before reading any AI kappa;
+- re-check rows once stability matters.
 
-## What each line means
-
-| Line | Meaning | Action |
-|---|---|---|
-| `已判断 / 像` | Likeness decisions and yes-count | Review first; dataset gates need yes decisions |
-| `默认门槛通过` | Items with `像` **and** every `min_scores` floor met (default `artifacts >= 3`) | Rate 技术瑕疵 in the dimension panel (`D`); the desk never invents an artifact score. AI-backed dimensions may already carry `系统` defaults |
-| `证据覆盖` (`items/scored`) | Evidence rows vs rows that carry an integer suggestion | Zero evidence means the dimension is unassisted; zero scored means the score was deliberately withheld (expression) |
-| `批次进度` | Judged/total per batch | Pick the largest unfinished batch |
-| `校准配对` | Human star + AI evidence snapshots saved together. `系统` rows are excluded. | Under `--min-pairs` the calibration report must stay `insufficient` |
-| `复核` | Blind re-check rows and likeness flips | A flip needs a third judgment or a clearer rubric before the item enters a dataset |
-| `注意` | Blocking gaps | Each warning maps to a documented next step |
-
-Customize the floor for the dataset you plan to build:
+## 5. Calibration and stability
 
 ```sh
-python tools/project_report.py .local/review --min-score artifacts=4 --min-score face=3
+curl -s http://127.0.0.1:8765/api/export -o .local/feedback.json
+python tools/calibrate.py .local/feedback.json --out .local/calibration.json
+python tools/self_agreement.py .local/feedback.json --out .local/stability.json
 ```
 
-The report is advisory. The dataset builder is the authority: it re-reads the same database, applies the same gates (plus `require_stable` if enabled), hashes every copy and refuses to build when nothing passes. Run [calibration](calibration.md), [self-agreement](evaluation.md#blind-re-check-for-label-stability) and the [dataset verifier](dataset.md#verify-before-training) after the report stops warning.
+Minimums that prevent self-deception: ~30 paired decisions per dimension across at least two batches before refitting cutoffs; `--min-pairs` (default 5) marks thin data `insufficient`; do not turn a face threshold into a dataset gate. See [calibration](calibration.md) and [evaluation](evaluation.md#blind-re-check-for-label-stability).
 
-## Exit behavior
+## 6. Assemble the dataset
 
-The report always exits 0: it describes state, it does not publish. Use `--json` for a machine-readable summary in dashboards or cron checks, and compare `judged`, `gate.pass_gate`, `gate.system_default_items` and `calibration_pairs` across runs to see whether a review pass actually moved the pipeline.
+Write `.local/dataset-spec.json` (example in [dataset](dataset.md)):
+
+- `generated.require_likeness: true` and star floors such as `{"artifacts": 3}`;
+- `generated.require_stable: true` when you use re-checks, so flipped `像/不像` samples stay out;
+- `real.manifests`: album exports with hashes from the album desk;
+- `split.val_fraction` and `dedupe.near_duplicate_hamming` (6 is conservative).
+
+```sh
+python tools/build_dataset.py --spec .local/dataset-spec.json
+```
+
+Then verify what was produced:
+
+```sh
+python tools/verify_dataset.py .local/datasets/anran-v1 --json .local/verify.json
+```
+
+## 7. Acceptance checklist for "stable and reliable"
+
+Treat a dataset as usable only when all of these are true:
+
+- [ ] `verify_dataset.py` exits 0 with no errors; warnings understood (an empty validation split means you need another album or batch).
+- [ ] `summary.json` `skipped_reasons` reviewed item by item category; no unexplained category.
+- [ ] Every sample has `sha256`, bytes and dimensions in `manifest.jsonl`; captions exist where the trainer expects them.
+- [ ] No group appears in both `train` and `val`; no duplicate content; `lists/*.txt` match the manifest.
+- [ ] Provenance present enough to reproduce a shot (seed/workflow hash/model names where the generator recorded them).
+- [ ] Human labels are yours and stable: no `待判断` in the gate path; re-check flips resolved or excluded.
+- [ ] Body/silhouette coverage comes from real photos; generated full-body samples are not treated as body-accurate. See [dataset composition](dataset-composition.md).
+- [ ] Calibration is above noise for any AI signal you still rely on; otherwise keep it as evidence only.
+
+## 8. Known limits
+
+- AI evidence cannot be a gate. It is a suggestion plus rationale; every build decision re-reads human rows.
+- Expression scores stay withheld until a per-dimension calibration supports them.
+- Measured body evidence is comparative, estimator-inflated and never becomes stars.
+- Artifact scoring is human work; there is no automatic detector.
+- The desk is single-operator by default; the optional reviewer name prepares multi-reviewer exports but agreement tooling assumes deliberate re-checks.
+
+## 9. Tool map
+
+| Step | Tool |
+|---|---|
+| Album indexing, conversation crops, exports | `app.py` `/albums`, `albums.py`, `album_detector.py` |
+| Import generated PNGs | `tools/import_comfy.py` |
+| Framing and applicability | `tools/infer_framing.py` |
+| Text-contrast evidence | `tools/score.py` |
+| Measured body evidence | `tools/body_measure.py` |
+| Readiness report | `tools/project_report.py` |
+| AI/human agreement | `tools/calibrate.py` |
+| Label stability | `tools/self_agreement.py` |
+| Dataset assembly | `tools/build_dataset.py` |
+| Dataset verification | `tools/verify_dataset.py` |
+| Feedback summaries | `tools/summarize_feedback.py` |

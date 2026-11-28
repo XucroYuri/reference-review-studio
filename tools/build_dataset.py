@@ -113,6 +113,7 @@ def generated(project, settings, skipped):
     require_likeness = settings.get('require_likeness', True)
     require_stable = settings.get('require_stable', False)
     require_human = settings.get('require_human', [])
+    exclude_aesthetic_dislike = settings.get('exclude_aesthetic_dislike', True)
     unstable = unstable_likeness(changes) if require_stable else set()
     min_scores = settings.get('min_scores', {})
     samples = []
@@ -129,6 +130,11 @@ def generated(project, settings, skipped):
                 continue
         if item_id in unstable:
             skipped.append(dict(kind='generated', id=item_id, reason='unstable_likeness'))
+            continue
+        aesthetic = decisions.get('aesthetic')
+        if (exclude_aesthetic_dislike and aesthetic and aesthetic.get('state') == 'rated'
+                and aesthetic.get('score') == 0):
+            skipped.append(dict(kind='generated', id=item_id, reason='aesthetic_dislike'))
             continue
         applicability = item.get('applicability') or {}
         inapplicable = [dimension for dimension, value in decisions.items()

@@ -55,6 +55,9 @@ def report(project, min_scores=None, min_pairs=5):
     judged = yes = pass_gate = 0
     dimension_rated = defaultdict(int)
     system_rated = defaultdict(int)
+    aesthetic_dislikes = []
+    aesthetic_reasons = defaultdict(int)
+    preference_levels = defaultdict(int)
     system_gate_items = 0
     evidence_ids = {key for key in auto if key in known}
     for item in items:
@@ -73,7 +76,18 @@ def report(project, min_scores=None, min_pairs=5):
                     pass_gate += 1
                     if any((decisions.get(dim) or {}).get('reviewer') == '系统' for dim in min_scores):
                         system_gate_items += 1
+        aesthetic = decisions.get('aesthetic')
+        if aesthetic and aesthetic.get('state') == 'rated' and aesthetic.get('score') == 0:
+            reason = aesthetic.get('note') or '其他'
+            aesthetic_dislikes.append(dict(id=item['id'], batch=item.get('batch', ''),
+                                           role=item.get('role', ''), reason=reason))
+            aesthetic_reasons[reason] += 1
+        preference = decisions.get('preference')
+        if preference and type(preference.get('score')) is int:
+            preference_levels[preference['score']] += 1
         for dimension, value in decisions.items():
+            if dimension in ('aesthetic', 'preference'):
+                continue
             if value.get('state') == 'rated':
                 dimension_rated[dimension] += 1
                 if value.get('reviewer') == '系统':
@@ -123,6 +137,10 @@ def report(project, min_scores=None, min_pairs=5):
                 likeness_yes=yes, dimension_rated=dict(dimension_rated), human_rated=human_rated,
                 system_rated=dict(system_rated),
                 evidence_items=evidence_items, coverage=coverage, batches=dict(sorted(batches.items())),
+                aesthetic=dict(total=len(aesthetic_dislikes), reasons=dict(sorted(aesthetic_reasons.items())),
+                               items=aesthetic_dislikes),
+                preference=dict(levels=dict(sorted(preference_levels.items())),
+                                total=sum(preference_levels.values())),
                 gate=dict(min_scores=min_scores, likeness_yes=yes, pass_gate=pass_gate,
                           system_default_items=system_gate_items),
                 calibration_pairs=dict(calibration), recheck=dict(rows=recheck_rows, flipped_items=sorted(flips)),
@@ -147,6 +165,11 @@ def text(result):
     if result['system_rated']:
         lines.append('系统默认分：' + '，'.join(
             f'{dim} {n}' for dim, n in sorted(result['system_rated'].items())))
+    if result['aesthetic']['total']:
+        lines.append('审美不喜欢：{} 条（{}）'.format(result['aesthetic']['total'],
+                    '，'.join(f'{reason} {n}' for reason, n in result['aesthetic']['reasons'].items())))
+    if result['preference']['total']:
+        lines.append('五级偏好：' + '，'.join(f'{level}级 {n}' for level, n in result['preference']['levels'].items()))
     lines.append(f"复核：{result['recheck']['rows']} 行，翻转像/不像 {len(result['recheck']['flipped_items'])} 项")
     for warning in result['warnings']:
         lines.append('注意：' + warning)

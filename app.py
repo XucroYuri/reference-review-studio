@@ -37,6 +37,10 @@ DIMENSIONS = {
 }
 BODY = {'upper_body', 'waist_hips', 'legs'}
 LIKENESS = 'likeness'
+AESTHETIC = 'aesthetic'
+PREFERENCE = 'preference'
+PREFERENCE_LEVELS = {1: '很像 · 喜欢', 2: '有些像 · 不喜欢', 3: '有点儿像 · 可选', 4: '不够像 · 不喜欢', 5: '完全不像 · 很不喜欢'}
+AESTHETIC_REASONS = ('显老', '表情改变', '皱纹/肤质', '妆造/风格', '其他', '')
 ID = re.compile(r'[\w.:-]{1,180}', re.UNICODE)
 
 
@@ -107,11 +111,17 @@ class Studio:
     def feedback(self, payload, pending_only=False, require_approval=False):
         item, dim = payload['item'], payload['dimension']
         score, note = payload.get('score'), payload.get('note', '')
-        if item not in self.items or (dim not in DIMENSIONS and dim != LIKENESS):
+        if item not in self.items or (dim not in DIMENSIONS and dim not in (LIKENESS, AESTHETIC, PREFERENCE)):
             raise ValueError('Unknown item or dimension')
         if dim == LIKENESS:
             if score is not None and (type(score) is not int or score not in (0, 1)):
                 raise ValueError('Likeness must be yes, no or pending')
+        elif dim == AESTHETIC:
+            if score is not None and (type(score) is not int or score not in (0, 1)):
+                raise ValueError('Aesthetic must be disliked, acceptable or pending')
+        elif dim == PREFERENCE:
+            if type(score) is not int or score not in (1, 2, 3, 4, 5):
+                raise ValueError('Preference must be an integer from 1 to 5')
         elif score is not None and (type(score) is not int or not 0 <= score <= 5):
             raise ValueError('Rating must be null or an integer from 0 to 5')
         if not isinstance(note, str) or len(note) > 4000:
@@ -132,6 +142,10 @@ class Studio:
             evidence = payload.get('seen_automatic', auto)
             if not isinstance(evidence, dict):
                 raise ValueError('Expected an automatic evidence snapshot')
+        elif dim in (AESTHETIC, PREFERENCE):
+            if state == 'not_applicable':
+                raise ValueError('Preference cannot be not applicable')
+            evidence = None
         elif 'seen_automatic' in payload and payload['seen_automatic'] != evidence:
             raise ValueError('自动评分已更新，请刷新页面后复核')
         with closing(self.connect()) as conn, conn:
@@ -158,7 +172,7 @@ class Studio:
     def undo(self, payload):
         """Revert one dimension to the value recorded before its latest change."""
         item, dim = payload['item'], payload['dimension']
-        if item not in self.items or (dim not in DIMENSIONS and dim != LIKENESS):
+        if item not in self.items or (dim not in DIMENSIONS and dim not in (LIKENESS, AESTHETIC, PREFERENCE)):
             raise ValueError('Unknown item or dimension')
         reviewer = payload.get('reviewer', '')
         if not isinstance(reviewer, str) or len(reviewer) > 40:
@@ -228,6 +242,71 @@ class Studio:
                 filled[dimension] = dict(score=score, note=note, reviewer='系统')
         return dict(item=item, filled=filled, count=len(filled))
 
+    def aesthetic(self, payload):
+        """Record 'like the identity, dislike the look' without losing the identity decision."""
+        item = payload.get('item')
+        if item not in self.items:
+            raise ValueError('Unknown item')
+        reason = payload.get('reason', '')
+        if reason not in AESTHETIC_REASONS:
+            raise ValueError('Unknown aesthetic reason')
+        reviewer = payload.get('reviewer', '')
+        if not isinstance(reviewer, str) or len(reviewer) > 40:
+            raise ValueError('Reviewer must be at most 40 characters')
+        current = self.ratings().get(item, {})
+        likeness = current.get(LIKENESS)
+        likeness_written = False
+        if not (likeness and likeness.get('state') == 'rated' and likeness.get('score') == 1):
+            self.feedback(dict(item=item, dimension=LIKENESS, score=1, note='', state='rated',
+                               reviewer=reviewer, recheck=payload.get('recheck') is True,
+                               seen_automatic=self.automatic().get(item, {})))
+            likeness_written = True
+        self.feedback(dict(item=item, dimension=AESTHETIC, score=0, note=reason, state='rated',
+                           reviewer=reviewer, seen_automatic=None))
+        rows = self.ratings().get(item, {})
+        return dict(item=item, likeness_written=likeness_written,
+                    likeness=rows.get(LIKENESS), aesthetic=rows.get(AESTHETIC))
+
+    def preference(self, payload):
+        """One ordinal 1-5 preference label, with derived identity and aesthetic rows."""
+        item = payload.get('item')
+        if item not in self.items:
+            raise ValueError('Unknown item')
+        level = payload.get('level')
+        if type(level) is not int or level not in PREFERENCE_LEVELS:
+            raise ValueError('Preference must be an integer from 1 to 5')
+        reason = payload.get('reason', '') if level == 2 else ''
+        if reason not in AESTHETIC_REASONS:
+            raise ValueError('Unknown aesthetic reason')
+        reviewer = payload.get('reviewer', '')
+        if not isinstance(reviewer, str) or len(reviewer) > 40:
+            raise ValueError('Reviewer must be at most 40 characters')
+        likeness_score = 1 if level <= 2 else 0 if level >= 4 else None
+        likeness_state = 'rated' if likeness_score is not None else 'pending'
+        aesthetic_score = 0 if level == 2 else 1
+        current = self.ratings().get(item, {})
+        written = []
+        self.feedback(dict(item=item, dimension=PREFERENCE, score=level, note=reason, state='rated',
+                           reviewer=reviewer, seen_automatic=None))
+        written.append(PREFERENCE)
+        likeness = current.get(LIKENESS)
+        if not likeness or likeness.get('score') != likeness_score or likeness.get('state') != likeness_state:
+            self.feedback(dict(item=item, dimension=LIKENESS, score=likeness_score, note='',
+                               state=likeness_state, reviewer=reviewer,
+                               recheck=payload.get('recheck') is True,
+                               seen_automatic=self.automatic().get(item, {})))
+            written.append(LIKENESS)
+        aesthetic = current.get(AESTHETIC)
+        if (not aesthetic or aesthetic.get('score') != aesthetic_score
+                or aesthetic.get('state') != 'rated' or (aesthetic.get('note') or '') != reason):
+            self.feedback(dict(item=item, dimension=AESTHETIC, score=aesthetic_score, note=reason,
+                               state='rated', reviewer=reviewer, seen_automatic=None))
+            written.append(AESTHETIC)
+        rows = self.ratings().get(item, {})
+        return dict(item=item, level=level, written=written,
+                    preference=rows.get(PREFERENCE), likeness=rows.get(LIKENESS),
+                    aesthetic=rows.get(AESTHETIC))
+
     def sampled_for_recheck(self, item_id):
         if self.recheck_rate <= 0:
             return False
@@ -288,6 +367,18 @@ class Studio:
             if LIKENESS in ratings:
                 row = ratings.pop(LIKENESS)
                 likeness[item] = {'decision': likeness_label(row['score']), 'note': row['note'], 'updated': row['updated']}
+        aesthetic = {}
+        preference = {}
+        for item, ratings in human.items():
+            pref_row = ratings.get(PREFERENCE)
+            if pref_row:
+                preference[item] = {'level': pref_row.get('score'), 'label': PREFERENCE_LEVELS.get(pref_row.get('score'), ''),
+                                    'reason': pref_row.get('note') or '', 'updated': pref_row.get('updated'),
+                                    'reviewer': pref_row.get('reviewer') or ''}
+            row = ratings.get(AESTHETIC)
+            if row:
+                aesthetic[item] = {'reason': row.get('note') or '', 'updated': row.get('updated'),
+                                   'reviewer': row.get('reviewer') or ''}
         likeness_changes, changes = [], []
         for row in history:
             row['automatic'] = json.loads(row['automatic'])
@@ -299,7 +390,7 @@ class Studio:
                 changes.append(row)
         return dict(schema=3, scale=SCALE, dimensions=DIMENSIONS, items=list(self.public_items()),
                     automatic=self.automatic(), human=human, changes=changes,
-                    likeness=likeness, likeness_changes=likeness_changes,
+                    likeness=likeness, likeness_changes=likeness_changes, aesthetic=aesthetic, preference=preference,
                     coverage=self.coverage(), progress=self.progress(),
                     orphan_ratings=orphan_ratings, orphan_changes=orphan_changes,
                     orphan_items=sorted(orphans))
@@ -442,6 +533,10 @@ def handler(studio, albums=None):
                     self.send_json(studio.undo(body))
                 elif self.path == '/api/autofill':
                     self.send_json(studio.autofill(body))
+                elif self.path == '/api/aesthetic':
+                    self.send_json(studio.aesthetic(body))
+                elif self.path == '/api/preference':
+                    self.send_json(studio.preference(body))
                 elif albums and self.path == '/api/albums/scan':
                     self.send_json(albums.launch('scan', body.get('path'), library_id=body.get('library'),
                                                refresh=body.get('refresh') is True))

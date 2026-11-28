@@ -162,6 +162,76 @@ class ReviewTests(unittest.TestCase):
         exported = self.studio.export()
         self.assertEqual(exported['human']['sample']['face']['score'], 3)
 
+    def test_preference_levels_derive_identity_and_aesthetic(self):
+        result = self.studio.preference(dict(item='sample', level=2, reason='显老', reviewer='小林'))
+        self.assertEqual(result['level'], 2)
+        self.assertEqual(result['preference']['score'], 2)
+        self.assertEqual(result['likeness']['score'], 1)
+        self.assertEqual(result['aesthetic']['score'], 0)
+        self.assertEqual(result['aesthetic']['note'], '显老')
+        self.assertIn('likeness', result['written'])
+        export = self.studio.export()
+        self.assertEqual(export['preference']['sample']['level'], 2)
+        self.assertEqual(export['preference']['sample']['reason'], '显老')
+        self.assertEqual(export['likeness']['sample']['decision'], 'yes')
+        # Change to a neutral level: identity becomes pending, aesthetic becomes acceptable.
+        second = self.studio.preference(dict(item='sample', level=3))
+        self.assertEqual(second['likeness']['state'], 'pending')
+        self.assertEqual(second['aesthetic']['score'], 1)
+        third = self.studio.preference(dict(item='sample', level=5))
+        self.assertEqual(third['likeness']['score'], 0)
+        self.assertEqual(third['aesthetic']['score'], 1)
+        with self.assertRaises(ValueError):
+            self.studio.preference(dict(item='sample', level=0))
+        with self.assertRaises(ValueError):
+            self.studio.preference(dict(item='sample', level=2, reason='没理由'))
+        with self.assertRaises(ValueError):
+            self.studio.preference(dict(item='missing', level=1))
+
+    def test_preference_undo_group_restores_all_derived_rows(self):
+        self.studio.preference(dict(item='sample', level=2, reason='表情改变'))
+        # Undo in the same order the client receives from the written list.
+        self.studio.undo(dict(item='sample', dimension='preference', reviewer=''))
+        self.studio.undo(dict(item='sample', dimension='likeness', reviewer=''))
+        self.studio.undo(dict(item='sample', dimension='aesthetic', reviewer=''))
+        self.assertNotIn('preference', self.studio.ratings().get('sample', {}))
+        self.assertNotIn('likeness', self.studio.ratings().get('sample', {}))
+        self.assertNotIn('aesthetic', self.studio.ratings().get('sample', {}))
+
+    def test_aesthetic_action_sets_identity_and_reason_atomically(self):
+        result = self.studio.aesthetic(dict(item='sample', reason='显老', reviewer='小林'))
+        self.assertTrue(result['likeness_written'])
+        self.assertEqual(result['likeness']['score'], 1)
+        self.assertEqual(result['aesthetic']['score'], 0)
+        self.assertEqual(result['aesthetic']['note'], '显老')
+        export = self.studio.export()
+        self.assertEqual(export['likeness']['sample']['decision'], 'yes')
+        self.assertEqual(export['aesthetic']['sample']['reason'], '显老')
+        self.assertEqual(export['human']['sample']['aesthetic']['score'], 0)
+        # Undo the composite action in the same order as the desk: aesthetic, then identity.
+        self.studio.undo(dict(item='sample', dimension='aesthetic', reviewer='小林'))
+        self.assertNotIn('aesthetic', self.studio.ratings()['sample'])
+        self.studio.undo(dict(item='sample', dimension='likeness', reviewer='小林'))
+        self.assertNotIn('likeness', self.studio.ratings().get('sample', {}))
+
+    def test_aesthetic_rejects_unknown_reason_and_keeps_prior_identity(self):
+        with self.assertRaises(ValueError):
+            self.studio.aesthetic(dict(item='sample', reason='没理由'))
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=1))
+        result = self.studio.aesthetic(dict(item='sample', reason='表情改变'))
+        self.assertFalse(result['likeness_written'])
+        with self.assertRaises(ValueError):
+            self.studio.feedback(dict(item='sample', dimension='aesthetic', score=2))
+        with self.assertRaises(ValueError):
+            self.studio.aesthetic(dict(item='missing', reason='显老'))
+
+    def test_summarizer_ignores_aesthetic_preference_rows(self):
+        from tools.summarize_feedback import summarize
+        self.studio.feedback(dict(item='sample', dimension='likeness', score=1))
+        self.studio.aesthetic(dict(item='sample', reason='表情改变'))
+        rows = summarize(self.studio.export())
+        self.assertEqual(rows, [])  # no similarity dimension rows
+
     def test_recheck_sampling_payload_and_history(self):
         studio = Studio(self.root, recheck_rate=1.0)
         self.assertEqual(studio.recheck_pending(), set())

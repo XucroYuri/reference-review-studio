@@ -17,6 +17,8 @@ def summarize(export):
             continue
         sample = items[item]
         for dim, row in rows.items():
+            if dim not in dimensions:
+                continue  # aesthetic preference is a separate axis, not a similarity dimension
             if row['state'] == 'pending':
                 continue
             aggregate = groups[sample['batch'], dim]

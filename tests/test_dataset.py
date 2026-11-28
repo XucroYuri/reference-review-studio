@@ -156,6 +156,21 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(sum(1 for row in rows if row['split'] == 'val'), sum(
             len([r for r in rows if r['group'] == group]) for group in result['val_groups']))
 
+    def test_aesthetic_dislike_is_excluded_by_default(self):
+        with sqlite3.connect(self.project / 'reviews.sqlite3') as conn:
+            conn.execute("INSERT OR REPLACE INTO ratings(item,dimension,score,note,state) "
+                         "VALUES('gen_a','aesthetic',0,'显老','rated')")
+        result = build(self.spec)
+        self.assertEqual(result['skipped'].get('aesthetic_dislike'), 1)
+        ids = {json.loads(line)['id'] for line in (Path(result['out']) / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()}
+        self.assertNotIn('gen:gen_a', ids)
+        spec = copy.deepcopy(self.spec)
+        spec['generated']['exclude_aesthetic_dislike'] = False
+        spec['out'] = str(self.root / 'dataset-include')
+        result = build(spec)
+        ids = {json.loads(line)['id'] for line in (Path(result['out']) / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()}
+        self.assertIn('gen:gen_a', ids)
+
     def test_require_human_dimension_rejects_system_defaults(self):
         with sqlite3.connect(self.project / 'reviews.sqlite3') as conn:
             conn.execute("UPDATE ratings SET reviewer='系统' WHERE item='gen_a' AND dimension='artifacts'")

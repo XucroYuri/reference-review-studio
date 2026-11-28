@@ -29,6 +29,7 @@ It reads `project.json`, `auto.json` and `reviews.sqlite3` directly (no server n
 | `批次进度` | Judged/total per batch | Pick the largest unfinished batch |
 | `校准配对` | Human star + AI evidence snapshots saved together; `系统` rows are excluded | Under `--min-pairs` the calibration report must stay `insufficient` |
 | `系统默认分` | Ratings written by desk auto-fill (`reviewer=系统`), by dimension | Not human labels; use `generated.require_human` for a purely human gate |
+| `五级偏好` | Counts of the one-key 1–5 preference labels | Use the raw five levels for ranking/calibration; the desk derives `likeness` and the level-2 aesthetic flag |
 | `复核` | Blind re-check rows and likeness flips | A flip needs a third judgment or a clearer rubric before the item enters a dataset |
 | `注意` | Blocking gaps | Each warning maps to a documented next step |
 

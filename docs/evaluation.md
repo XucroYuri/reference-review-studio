@@ -66,7 +66,7 @@ Labels from one operator on one pass are not automatically stable. Start the des
 python app.py --project .local/review --recheck-rate 0.1 --recheck-seed v1
 ```
 
-About one in ten judged items is flagged (`需复核` badge) exactly once: the sample is a hash of the seed and the item ID, so the same seed picks the same items and the same flags survive restarts. Only items that already have a likeness decision are flagged. Open the item, press `R` (or click `复核`), and the old stars, decision and notes are hidden; every write in that mode carries `recheck=1` in the change history. Saving a likeness decision completes the re-check and clears the badge.
+About one in ten judged items is flagged (`需复核` badge) exactly once: the sample is a hash of the seed and the item ID, so the same seed picks the same items and the same flags survive restarts. Only items that already have a likeness decision are flagged. Open a sampled item; the old stars, decision and notes are hidden automatically; every write in that mode carries `recheck=1` in the change history. Saving a likeness decision completes the re-check and clears the badge.
 
 Then measure stability with the export:
 
@@ -97,9 +97,19 @@ The exported feedback is intended for experiment design and calibration. It incl
 
 ## Keys that protect human attention
 
-The desk is keyboard-first because a full dimension pass used to cost about fourteen mouse actions per sample. The default loop is one decision per sample: `y` (`像`) or `n` (`不像`), with `空格` for `待判断`; the desk advances after a short, interruptible delay. `←`/`→` move between samples, `Q` opens the queue, and `U` undoes the last write (the toast also offers 撤销). Approved samples receive system defaults only for still-pending dimensions that already have an integer AI score; those rows carry reviewer `系统` and are shown as `系统 4★` in the dimension panel. Human edits always overwrite them, and `generated.require_human` makes the dataset gate reject them. There is deliberately no automatic 技术瑕疵 score: rate it in `D` when the gate requires it.
+The desk is keyboard-first because a full dimension pass used to cost about fourteen mouse actions per sample. The default loop is one decision per sample: `1`–`5` records the five-level preference and the desk advances after a short, interruptible delay. The levels combine identity and aesthetic acceptance:
 
-Detail is on demand: `D` opens dimensions (`←`/`→` select, `0`–`5` score, `X` not applicable, `A` adopt AI), `I` shows prompt, evidence and hashes, clicking the generated image opens a full-size view, `V` cycles references, and `,` opens filters/settings. Sampled re-checks hide the previous decision automatically rather than asking the operator to remember a blind mode. The batch selector shows judged/total per batch so unfinished work is visible before opening it.
+| level | label | derived identity | aesthetic |
+|---|---|---|---|
+| 1 | 很像 · 喜欢 | `likeness = 1` | acceptable |
+| 2 | 有些像 · 不喜欢 | `likeness = 1` | disliked; optional reason strip |
+| 3 | 有点儿像 · 可选 | `likeness = pending` | neutral |
+| 4 | 不够像 · 不喜欢 | `likeness = 0` | neutral |
+| 5 | 完全不像 · 很不喜欢 | `likeness = 0` | neutral |
+
+Level 2 opens the reason strip (`1` 显老, `2` 表情改变, `3` 皱纹/肤质, `4` 妆造/风格, `5` 其他, `Enter`/`Space` 只记录, `Esc` 取消) before writing. `←`/`→` move between samples, `Q` opens the queue, and `U` undoes the whole preference action (the toast also offers 撤销). Approved samples (levels 1–2) receive system defaults only for still-pending dimensions that already have an integer AI score; those rows carry reviewer `系统` and are shown as `系统 4★` in the dimension panel. Human edits always overwrite them, and `generated.require_human` makes the dataset gate reject them. There is deliberately no automatic 技术瑕疵 score: rate it in `D` when the gate requires it.
+
+Detail is on demand: `D` opens dimensions (`←`/`→` select, `0`–`5` score, `X` not applicable, `A` adopt AI), `I` shows prompt, evidence and hashes, clicking the generated image opens a full-size view, `V` cycles references, and `,` opens filters/settings. The five-level preference is stored as a separate `preference` row; the desk also derives the compatibility `likeness` row and an `aesthetic` flag for level 2. Level 2's reason strip is the only extra step; other levels are one key. Sampled re-checks hide the previous decision automatically rather than asking the operator to remember a blind mode. The batch selector shows judged/total per batch so unfinished work is visible before opening it.
 
 Writes are optimistic and queued per item and dimension: a fast operator cannot lose a rating because an earlier request is still in flight. When a write fails, the row rolls back to the previous saved value and the status line carries the error; nothing is dropped silently. The revision history keeps the value each undo replaced, so undo is itself auditable.
 
@@ -107,4 +117,4 @@ The queue loads bounded JPEG thumbnails instead of full PNG outputs: on a 187-it
 
 ## Export schema 3
 
-The export keeps `automatic`, `human`, `changes`, `likeness`, `likeness_changes`, the scale and the 11-dimension dictionary. It also reports `orphan_ratings`, `orphan_changes` and `orphan_items`: decisions left in the SQLite store for item IDs that no longer exist in `project.json`. Orphan rows stay in the database (a temporarily removed item keeps its history) but are not presented as current human labels. `schema: 2` exports do not contain `artifacts` and should be re-exported rather than compared against schema 3.
+The export keeps `automatic`, `human`, `changes`, `likeness`, `likeness_changes`, `preference`, `aesthetic`, the scale and the 11-dimension dictionary. `preference` is the raw five-level label; `likeness` and `aesthetic` are derived compatibility rows (levels 1–2 are like, 3 is pending, 4–5 are not like; only level 2 sets the aesthetic dislike flag), not 12th similarity dimensions. It also reports `orphan_ratings`, `orphan_changes` and `orphan_items`: decisions left in the SQLite store for item IDs that no longer exist in `project.json`. Orphan rows stay in the database (a temporarily removed item keeps its history) but are not presented as current human labels. `schema: 2` exports do not contain `artifacts` and should be re-exported rather than compared against schema 3.
