@@ -60,6 +60,14 @@ class ServerTests(unittest.TestCase):
             self.assertTrue(body.startswith(b'\xff\xd8'))
         self.assertEqual(self.call('/') [0], 200)
 
+    def test_toolbar_icon_sprite_contains_renderable_symbols(self):
+        import xml.etree.ElementTree as ET
+        status, headers, body = self.call('/icons.svg')
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get_content_type(), 'image/svg+xml')
+        symbols = {node.get('id') for node in ET.fromstring(body).findall('{http://www.w3.org/2000/svg}symbol')}
+        self.assertTrue({'layout-list', 'sliders-horizontal', 'zoom-in', 'rotate-ccw'} <= symbols)
+
     def test_unknown_api_routes_answer_json(self):
         status, headers, body = self.call('/api/nope')
         self.assertEqual(status, 404)
@@ -78,6 +86,29 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['state'], 'pending')
         self.assertNotIn('sample', json.loads(self.call('/api/project')[2])['ratings'])
+
+    def test_preference_and_rating_expose_composite_undo(self):
+        def post(path, **payload):
+            status, _, raw = self.call(f'/api/{path}', 'POST', dict(item='sample', **payload))
+            return status, json.loads(raw)
+
+        self.assertEqual(post('preference')[0], 400)
+        status, preference = post('preference', level=1, autofill=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(preference['rows']['pose']['reviewer'], '系统')
+        self.assertFalse(preference['recheck'])
+        status, rating = post('rating', dimension='pose', score=0, reviewer='Lin')
+        self.assertEqual(status, 200)
+        self.assertTrue(rating['saved'])
+        self.assertEqual(rating['rows']['pose']['score'], 0)
+        self.assertEqual(post('undo', undo_id=preference['undo_id'])[0], 409)
+        self.assertEqual(post('undo', undo_id=rating['undo_id'])[0], 200)
+        status, undone = post('undo', undo_id=preference['undo_id'])
+        self.assertEqual(status, 200)
+        self.assertTrue(all(row is None for row in undone['rows'].values()))
+        status, cleared = post('preference', level=None)
+        self.assertEqual(status, 200)
+        self.assertIsNone(cleared['undo_id'])
 
     def test_host_and_origin_guard(self):
         status, _, _ = self.call('/api/project', headers={'Host': 'evil.example'})

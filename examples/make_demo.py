@@ -28,11 +28,7 @@ def picture(path, offset, smile, shirt):
                      + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('project', type=Path)
-    args = p.parse_args()
-    root = args.project
+def make_demo(root):
     root.mkdir(parents=True)
     picture(root / 'reference.png', 0, False, (72,94,115))
     picture(root / 'result.png', 11, True, (38,116,108))
@@ -47,6 +43,12 @@ def main():
     (root / 'project.json').write_text(json.dumps(dict(title='角色生成评审台 · 合成示例', items=items), ensure_ascii=False, indent=2), encoding='utf-8')
     (root / 'auto.json').write_text(json.dumps({'demo:01': {'wardrobe': {'score': 4, 'method': 'Synthetic demo fixture', 'provisional': True}}}),
                                    encoding='utf-8')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('project', type=Path)
+    make_demo(parser.parse_args().project)
 
 
 if __name__ == '__main__':

@@ -35,9 +35,9 @@ def agreement(pairs):
 def summarize(export):
     dimensions = {}
     state_changes = []
-    for row in export.get('changes', []):
-        if not row.get('recheck'):
-            continue
+    rechecks = [row for row in export.get('changes', [])
+                if row.get('recheck') and not row.get('undone_by') and not row.get('undo_of')]
+    for row in rechecks:
         if row.get('state') == 'rated' and row.get('previous_state') == 'rated':
             dimensions.setdefault(row['dimension'], []).append(row)
         else:
@@ -46,10 +46,14 @@ def summarize(export):
     report = {'dimensions': []}
     for dimension, rows in sorted(dimensions.items()):
         result = agreement(compare_rows(rows))
+        if result is None:
+            continue
         result['dimension'] = dimension
-        result['label'] = export.get('dimensions', {}).get(dimension, [''])[0]
+        label = '五级偏好' if dimension == 'preference' else dimension
+        result['label'] = export.get('dimensions', {}).get(dimension, [label])[0]
         report['dimensions'].append(result)
-    liked = [row for row in export.get('likeness_changes', []) if row.get('recheck')]
+    liked = [row for row in export.get('likeness_changes', [])
+             if row.get('recheck') and not row.get('undone_by') and not row.get('undo_of')]
     decisions = [(row.get('previous_decision'), row.get('decision')) for row in liked
                  if row.get('previous_decision') in ('yes', 'no', 'pending')
                  and row.get('decision') in ('yes', 'no', 'pending')]
@@ -59,7 +63,7 @@ def summarize(export):
                               exact_agreement=round(sum(1 for b, a in decisions if a == b) / len(decisions), 4)
                               if decisions else None)
     report['state_changes'] = state_changes
-    report['recheck_rows'] = sum(1 for row in export.get('changes', []) if row.get('recheck')) + len(liked)
+    report['recheck_rows'] = len(rechecks) + len(liked)
     return report
 
 

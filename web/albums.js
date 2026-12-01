@@ -1,211 +1,1460 @@
+'use strict';
+
 const $ = id => document.getElementById(id);
-const busy = new Set(['discovering', 'processing', 'exporting']);
-const labels = {discovering:'正在查找相册与图片', processing:'正在检测人脸并计算方裁', exporting:'正在导出', ready:'完成', failed:'失败', interrupted:'已中断'};
-let state = {libraries:[], jobs:[]}, albums = [], folder, visiblePage = 0, hiddenPage = 0, revision = 0, editorRow, timer, loadedCount = 0;
-const drafts = new Map();
-const el = (tag, text, cls) => {
-  const n = document.createElement(tag);
-  if (text !== undefined) n.textContent = text;
-  if (cls) n.className = cls;
-  return n;
-};
-const tell = message => { $('message').textContent = message; };
-const button = (text, fn) => {
-  const b = el('button', text);
-  b.type = 'button';
-  b.addEventListener('click', () => Promise.resolve().then(fn).catch(e => tell(e.message)));
-  return b;
-};
+const ui = window.StudioUI;
+const activeStates = new Set(['discovering', 'processing', 'exporting']);
+const pickFields = ['crop_pick', 'full_pick'];
+const selectionFields = ['picked', 'crop_picked', 'full_picked', 'folded_picked'];
+const jobStates = {discovering: '正在查找图片', processing: '正在处理图片', exporting: '正在导出', ready: '完成', failed: '失败', interrupted: '已中断'};
+const sessionKey = 'album-workspace';
+const views = new Map();
+const jobs = new Map();
+const picker = $('picker');
+const excluded = $('excluded');
+const dialog = $('editor');
+const editorImage = $('editor-img');
+const cropOutline = $('crop-outline');
+const cropHandle = $('crop-handle');
+const ranges = ['crop-x', 'crop-y', 'crop-side'].map($);
+const rangeValues = ranges.map(input => $(`${input.id}-value`));
+const panes = [makePane('visible', 'photos'), makePane('hidden', 'hidden-photos')];
+const [visiblePane, foldedPane] = panes;
+const session = readSession();
+
+let overview, albumList = [], library = '', album = '';
+let folder, folderTarget = '', folderError = '', folderLoading = false;
+let statusRequest = 0, folderRequest = 0, listRequest = 0, countRequest = 0, appliedCount = 0;
+let writeVersion = 0, pickVersion = 0;
+let userLibraryVersion = 0;
+let listLoading = false, listError = '', refreshAfterList = false;
+let counts, polling, savingSession, launching, lastLaunchedJob, editor, undoVisibility;
+
+function makePane(prefix, id) {
+  return {
+    cards: $(id), state: $(`${prefix}-state`), message: $(`${prefix}-message`),
+    skeleton: $(`${prefix}-skeleton`), retry: $(`${prefix}-retry`), nav: $(`${prefix}-nav`),
+    pageLabel: $(`${prefix}-page`), prev: $(`${prefix}-prev`), next: $(`${prefix}-next`),
+    request: 0, page: 0, target: 0, error: '', loading: false,
+  };
+}
+
+function readSession() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(sessionKey)) || {};
+    return {library: stored.library || '', albums: stored.albums || {}, notes: stored.notes || {}, crops: stored.crops || {}, cropUndos: stored.cropUndos || {}};
+  } catch {
+    return {library: '', albums: {}, notes: {}, crops: {}, cropUndos: {}};
+  }
+}
+
+function storeSession() {
+  clearTimeout(savingSession);
+  try { sessionStorage.setItem(sessionKey, JSON.stringify(session)); } catch { /* Keep drafts in memory if storage is unavailable. */ }
+}
+
+function scheduleSessionSave() {
+  clearTimeout(savingSession);
+  savingSession = setTimeout(storeSession, 160);
+}
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(text, onClick, className = 'button') {
+  const node = el('button', text, className);
+  node.type = 'button';
+  node.addEventListener('click', onClick);
+  return node;
+}
+
+function text(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function show(node, visible) {
+  if (node.hidden === visible) node.hidden = !visible;
+}
+
+function disable(node, disabled) {
+  if (node.disabled !== disabled) node.disabled = disabled;
+}
+
+function describe(node, label) {
+  if (node.getAttribute('aria-label') !== label) node.setAttribute('aria-label', label);
+}
+
+function onScreen(node) {
+  const {top, bottom, left, right, width, height} = node.getBoundingClientRect();
+  return width > 0 && height > 0 && top < innerHeight && bottom > 0 && left < innerWidth && right > 0;
+}
+
+function animateVisible(node, kind) {
+  if (onScreen(node)) ui?.animateChange(node, kind);
+}
+
+function announce(message, {error = false, undo, focusUndo = false} = {}) {
+  const box = $('album-notice');
+  const previous = $('message').textContent;
+  text($('message'), message);
+  box.toggleAttribute('data-error', error);
+  show(box, Boolean(message));
+  if (undo !== undefined || !message) undoVisibility = undo;
+  const action = $('undo-visibility');
+  show(action, Boolean(undoVisibility));
+  if (undoVisibility) {
+    const label = undo ? '撤销' : '撤销移图';
+    text(action, label);
+    describe(action, `${label} · ${undoVisibility.name}`);
+    if (focusUndo) action.focus({preventScroll: true});
+  }
+  if (message && message !== previous) animateVisible(box, 'region');
+}
+
 async function api(action, params, payload) {
   const query = params ? `?${new URLSearchParams(params)}` : '';
-  const response = await fetch(`/api/albums/${action}${query}`, payload ? {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
-  } : undefined);
+  let response;
+  try {
+    response = await fetch(`/api/albums/${action}${query}`, payload ? {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+    } : undefined);
+  } catch {
+    throw new Error('无法连接到相册服务。');
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw Error(body.error || '无法读取相册，请确认目录仍可访问');
+    throw new Error(body.error || '相册服务未能完成请求。');
   }
   return response.json();
 }
-function options(select, values, current, placeholder) {
-  select.replaceChildren(...values.map(([value,text]) => new Option(text,value)));
-  if (!values.length) select.append(new Option(placeholder,''));
-  if (values.some(([v]) => v === current)) select.value = current;
+
+function albumLabel(name) {
+  return name === '.' ? '根目录' : name;
 }
-async function browse(path='') {
-  folder = await api('browse', {path});
-  $('location').textContent = folder.path || '选择一个已授权的根目录';
-  $('folders').replaceChildren(...folder.directories.map(dir => {
-    const b = button(dir.name, () => browse(dir.path)); b.className = 'folder'; return b;
-  }));
-  if (folder.truncated) $('folders').append(el('p','显示前 500 个子目录','hint'));
-  updateButtons();
+
+function setOptions(select, entries, value, placeholder) {
+  const items = entries.length ? entries : [['', placeholder]];
+  const existing = new Map([...select.options].map(option => [option.value, option]));
+  items.forEach(([id, label], index) => {
+    const option = existing.get(id) || new Option(label, id);
+    text(option, label);
+    if (select.options[index] !== option) select.insertBefore(option, select.options[index] || null);
+    existing.delete(id);
+  });
+  for (const option of existing.values()) option.remove();
+  if (select.value !== value) select.value = value;
+  disable(select, !entries.length);
 }
-function updateButtons() {
-  const processing = state.jobs.some(j => busy.has(j.state));
-  $('up').disabled = !folder || folder.parent === null;
-  $('scan').disabled = !folder?.path || !state.model_ready || processing;
-  $('refresh').disabled = !$('library').value || !state.model_ready || processing;
-  $('export').disabled = processing || !albums.some(a => a.picked);
+
+function hasRoots() {
+  if (overview?.roots_count !== undefined) return overview.roots_count > 0;
+  return !folder || Boolean(folder.path || folder.directories.length);
 }
-async function status(select) {
-  clearTimeout(timer);
-  const oldLibrary = $('library').value;
-  state = await api('status');
-  options($('library'), state.libraries.map(l => [l.id,l.name]), select || oldLibrary, '尚未扫描图库');
-  $('model').textContent = state.model_ready ? 'SCRFD 模型文件已配置' : '启动时指定 --album-model 后即可扫描。';
-  const current = state.jobs.filter(j => j.library === $('library').value);
-  $('jobs').replaceChildren(...current.map(job => {
-    const box = el('div',undefined,'album-job');
-    const kind = job.kind === 'scan' ? '预处理' : '导出';
-    box.append(el('strong',`${kind} · ${labels[job.state] || job.state}`));
-    if (job.total || job.done) box.append(el('p',job.total ? `${job.done} / ${job.total}` : `已发现 ${job.done} 张`,'hint'));
-    if (busy.has(job.state)) {
-      const bar = el('progress'); if (job.total) {bar.max = job.total; bar.value = job.done;} box.append(bar);
+
+function scanJob(data = overview, id = library) {
+  return data?.jobs.find(job => job.library === id && job.kind === 'scan');
+}
+
+function scanProgress(job) {
+  return job && `${job.id}/${job.state}/${job.done}/${job.total}`;
+}
+
+async function loadOverview(preferredLibrary) {
+  clearTimeout(polling);
+  const request = ++statusRequest;
+  const selection = userLibraryVersion;
+  try {
+    const result = await api('status');
+    if (request !== statusRequest) return;
+    const focusTitle = document.activeElement === $('retry-status');
+    const first = !overview;
+    const previousScan = scanProgress(scanJob());
+    overview = result;
+    show($('overview-error'), false);
+    const ids = result.libraries.map(entry => entry.id);
+    const requested = selection === userLibraryVersion ? preferredLibrary : undefined;
+    const next = [requested, library, session.library, ids[0]].find(id => ids.includes(id)) || '';
+    setOptions($('library'), result.libraries.map(entry => [entry.id, entry.name]), next, '尚无图库');
+    if (next !== library || first) changeLibrary(next);
+    else if (previousScan !== scanProgress(scanJob())) void loadAlbums(true);
+    renderSetup();
+    renderJobs();
+    renderCommands();
+    if (focusTitle) $('album-title').focus();
+  } catch (error) {
+    if (request !== statusRequest) return;
+    text($('overview-error-text'), `无法读取图库状态。${error.message}`);
+    show($('overview-error'), true);
+    renderWorkspace();
+  } finally {
+    if (request === statusRequest && overview?.jobs.some(job => activeStates.has(job.state))) {
+      polling = setTimeout(loadOverview, 1600);
     }
-    if (job.detail) box.append(el('p',job.detail,'hint'));
-    return box;
-  }));
-  const ready = current.find(j => j.kind === 'scan')?.done || 0;
-  const changed = $('library').value !== oldLibrary;
-  if (changed || select || ready !== loadedCount || !albums.length) {
-    loadedCount = ready;
-    await list(changed);
   }
-  updateButtons();
-  if (state.jobs.some(j => busy.has(j.state))) timer = setTimeout(() => status().catch(e => tell(e.message)), 1800);
 }
-async function list(reset=false, reload=true) {
-  const library = $('library').value;
-  const current = $('album').value;
-  const result = library ? await api('list', {library}) : [];
-  if (library !== $('library').value) return;
-  albums = result;
-  options($('album'),albums.map(a => [a.album,`${a.album === '.' ? '根目录' : a.album} · ${a.ready}/${a.total}`]),reset ? undefined : current,'暂无相册');
-  if (reset || $('album').value !== current) {visiblePage=0; hiddenPage=0; $('excluded').open=false;}
-  if (reload) await load();
-  updateButtons();
+
+function renderSetup() {
+  if (!overview) return;
+  show($('root-config'), !hasRoots());
+  show($('model'), !overview.model_ready);
+  show(picker, hasRoots());
+  if (!library && hasRoots() && !folder && !folderLoading && !folderError) picker.open = true;
+  renderFolder();
 }
-function pageNav(id, current, total, size, change) {
-  const nav = $(id); nav.replaceChildren();
-  if (total <= size) return;
-  const previous = button('上一页', () => change(current-1)); previous.disabled=current===0;
-  const next = button('下一页', () => change(current+1)); next.disabled=(current+1)*size>=total;
-  nav.append(previous,el('span',`${current+1} / ${Math.ceil(total/size)} 页`),next);
+
+async function browse(path = '', {defaultRoot = false, user = false} = {}) {
+  const request = ++folderRequest;
+  const focusOrigin = user && document.activeElement !== document.body && document.activeElement;
+  folderTarget = path;
+  folderLoading = true;
+  renderFolder();
+  try {
+    const result = await api('browse', {path});
+    if (request !== folderRequest) return;
+    if (defaultRoot && !path && result.directories.length === 1) return browse(result.directories[0].path, {user});
+    folderError = '';
+    const changed = folder?.path !== result.path;
+    folder = result;
+    const directories = result.directories.map(dir => {
+      const entry = button(dir.name, () => browse(dir.path, {user: true}), 'button quiet folder');
+      describe(entry, `打开文件夹 ${dir.name}`);
+      return entry;
+    });
+    const focusLocation = focusOrigin && [focusOrigin, document.body].includes(document.activeElement);
+    $('folders').replaceChildren(...directories);
+    if (focusLocation) $('location').focus({preventScroll: true});
+    if (user && changed && directories.length) animateVisible($('folders'), 'region');
+  } catch (error) {
+    if (request !== folderRequest) return;
+    folderError = `无法读取文件夹。${error.message}`;
+  } finally {
+    if (request === folderRequest) {
+      folderLoading = false;
+      renderSetup();
+      renderCommands();
+      renderWorkspace();
+    }
+  }
 }
-async function load() {
-  const version = ++revision;
-  const focused = document.activeElement;
-  const focusId = focused?.dataset?.noteId || null;
-  const focusStart = focusId ? focused.selectionStart : null;
-  const library=$('library').value, album=$('album').value;
-  $('album-title').textContent=album==='.' ? '根目录' : album || '选择图库开始';
-  if (!library || !album) {
-    $('photos').replaceChildren(); $('visible-nav').replaceChildren(); $('excluded').hidden=true;
-    $('album-count').textContent=library ? '扫描到的相册会显示在这里。' : '';
+
+function renderFolder() {
+  text($('location'), folder?.path || (folder ? '已授权的原图目录' : ''));
+  // An empty parent leads back to the configured roots. A null parent has no parent.
+  const canGoUp = !!folder && folder.parent !== null;
+  show($('up'), canGoUp);
+  disable($('up'), !canGoUp || folderLoading);
+  show($('scan'), Boolean(folder?.path));
+  const hint = folderLoading ? '正在读取文件夹…' : folderError || (
+    folder?.truncated ? '仅显示前 500 个子文件夹。' : folder && folder.directories.length === 0
+      ? (folder.path ? '此文件夹没有子文件夹，可以直接扫描。' : '尚未授权原图目录。') : ''
+  );
+  text($('folder-status'), hint);
+  $('folder-status').toggleAttribute('data-error', Boolean(folderError && !folderLoading));
+  show($('retry-folder'), Boolean(folderError));
+  $('retry-folder').setAttribute('aria-disabled', String(folderLoading));
+  disable($('scan'), folderLoading || Boolean(folderError) || !overview?.model_ready || isBusy());
+  text($('scan'), launching === 'folder' ? '正在启动扫描…' : '扫描此文件夹');
+}
+
+function isBusy() {
+  return Boolean(launching) || Boolean(overview?.jobs.some(job => activeStates.has(job.state)));
+}
+
+function libraryWrites(id = library) {
+  return [...views.values()].filter(view => view.library === id && (view.picks || view.noteSaving || view.cropSaving || view.visibilitySaving));
+}
+
+function isPicked(row) {
+  return Boolean(row.crop_pick || row.full_pick);
+}
+
+function addPickDelta(totals, before, after) {
+  const delta = {
+    picked: Number(isPicked(after)) - Number(isPicked(before)),
+    crop_picked: Number(Boolean(after.crop_pick)) - Number(Boolean(before.crop_pick)),
+    full_picked: Number(Boolean(after.full_pick)) - Number(Boolean(before.full_pick)),
+    folded_picked: Number(isPicked(after) && isFolded(after)) - Number(isPicked(before) && isFolded(before)),
+  };
+  for (const field of selectionFields) {
+    if (typeof totals[field] === 'number') totals[field] += delta[field];
+  }
+}
+
+function pickedTotals(writes) {
+  const totals = {};
+  for (const field of selectionFields) {
+    totals[field] = albumList.every(entry => typeof entry[field] === 'number')
+      ? albumList.reduce((total, entry) => total + entry[field], 0) : null;
+  }
+  for (const view of writes) {
+    if (view.picks) addPickDelta(totals, view.row, {...view.row, ...view.picks.desired});
+  }
+  return totals;
+}
+
+function renderCommands(animateCount = false) {
+  show($('work-actions'), Boolean(library));
+  renderFolder();
+  const busy = isBusy();
+  const writes = libraryWrites();
+  const {picked, crop_picked: crops, full_picked: originals, folded_picked: folded} = pickedTotals(writes);
+  const retryExport = overview?.jobs.some(job => job.library === library && job.kind === 'export' && ['failed', 'interrupted'].includes(job.state));
+  const retryScan = ['failed', 'interrupted'].includes(scanJob()?.state);
+  const rootsAvailable = hasRoots();
+  disable($('refresh'), !library || !rootsAvailable || !overview?.model_ready || busy || writes.length > 0);
+  disable($('export'), !library || !rootsAvailable || !picked || busy || writes.length > 0);
+  text($('refresh'), launching === 'rescan' ? '正在启动扫描…' : (retryScan ? '重试扫描' : '重新扫描'));
+  text($('export'), launching === 'export' ? '正在启动导出…' : (retryExport ? '重试导出' : '导出所选'));
+  text($('scan-context'), !overview?.model_ready ? '配置 SCRFD 模型后可重新扫描。' : '检查新图片和有变化的原图。');
+  const context = $('export-context');
+  let message = '勾选方裁或原图后即可导出';
+  if (picked > 0) {
+    const variants = crops !== null && originals !== null ? ` · ${crops} 张方裁、${originals} 张原图` : '';
+    const foldedCount = folded === null ? '（也会导出折叠图片中的选择）' : (folded > 0 ? `（含 ${folded} 张折叠图片）` : '');
+    message = `当前图库已选 ${picked} 张照片${variants}${foldedCount}`;
+  }
+  if (writes.length) {
+    message += writes.some(view => view.picks?.error) ? ' · 请先重试未保存的选择' : ' · 正在保存更改';
+  } else if ([...Object.values(session.notes), ...Object.values(session.crops)].some(draft => draft.library === library && !draft.stale)) {
+    message += ' · 导出使用已保存的内容';
+  }
+  if (context.textContent !== message) {
+    text(context, message);
+    if (animateCount && library) animateVisible(context);
+  }
+}
+
+function makeJob() {
+  const box = el('div', '', 'album-job');
+  const title = el('strong');
+  const count = el('p', '', 'quiet');
+  const progress = el('progress');
+  const detail = el('p', '', 'quiet');
+  const copy = button('复制导出路径', async () => {
+    try {
+      await navigator.clipboard.writeText(detail.textContent);
+      announce('导出路径已复制。');
+    } catch {
+      announce('无法复制导出路径。可以选中路径并手动复制。', {error: true});
+    }
+  }, 'button job-copy');
+  box.append(title, count, progress, detail, copy);
+  return {box, title, count, progress, detail, copy, state: ''};
+}
+
+function renderJobs() {
+  const container = $('jobs');
+  const relevant = overview?.jobs.filter(job => job.library === library || job.id === lastLaunchedJob || activeStates.has(job.state)) || [];
+  const kept = new Set();
+  relevant.forEach((job, index) => {
+    const nodes = jobs.get(job.id) || makeJob();
+    jobs.set(job.id, nodes);
+    kept.add(job.id);
+    const label = job.kind === 'scan' ? '扫描' : '导出';
+    const libraryName = overview.libraries.find(entry => entry.id === job.library)?.name;
+    const heading = `${label} · ${jobStates[job.state] || job.state}${job.library !== library && libraryName ? ` · ${libraryName}` : ''}`;
+    text(nodes.title, heading);
+    if (nodes.state !== job.state && job.library === library) text($('job-announcement'), heading);
+    nodes.state = job.state;
+    const count = job.total ? `${job.done} / ${job.total} 张` : (job.done ? `已发现 ${job.done} 张` : '');
+    text(nodes.count, count);
+    show(nodes.count, Boolean(count));
+    const hasProgress = job.total > 0 && activeStates.has(job.state);
+    show(nodes.progress, hasProgress);
+    if (hasProgress) {
+      describe(nodes.progress, `${label}进度`);
+      if (nodes.progress.max !== job.total) nodes.progress.max = job.total;
+      if (nodes.progress.value !== job.done) nodes.progress.value = job.done;
+    }
+    nodes.box.toggleAttribute('data-error', ['failed', 'interrupted'].includes(job.state));
+    text(nodes.detail, job.detail || '');
+    show(nodes.detail, Boolean(job.detail));
+    show(nodes.copy, job.kind === 'export' && job.state === 'ready' && Boolean(job.detail));
+    if (container.children[index] !== nodes.box) container.insertBefore(nodes.box, container.children[index] || null);
+  });
+  for (const [id, nodes] of jobs) {
+    if (!kept.has(id)) {
+      nodes.box.remove();
+      jobs.delete(id);
+    }
+  }
+  show(container, Boolean(relevant.length));
+}
+
+async function launch(kind) {
+  if (isBusy()) return;
+  const originLibrary = library;
+  const path = folder?.path;
+  const fromFolder = kind === 'folder';
+  const isExport = kind === 'export';
+  launching = kind;
+  renderCommands();
+  try {
+    const action = isExport ? 'export' : 'scan';
+    const result = await api(action, null, fromFolder ? {path} : {library: originLibrary});
+    const preferred = fromFolder && library === originLibrary ? result.library : undefined;
+    if (fromFolder && folder?.path === path && !folderLoading) picker.open = false;
+    // Keep polling even if the first status read after accepting the job fails.
+    overview.jobs = [{id: result.job, library: result.library, kind: action, state: isExport ? 'exporting' : 'discovering', done: 0, total: 0},
+      ...overview.jobs.filter(job => job.library !== result.library || job.kind !== action)];
+    lastLaunchedJob = result.job;
+    renderJobs();
+    announce(isExport ? '已开始导出所选图片。' : '已开始扫描原图。');
+    await loadOverview(preferred);
+  } catch (error) {
+    announce(`${isExport ? '无法开始导出。' : '无法开始扫描。'}${error.message}`, {error: true});
+    void loadOverview();
+  } finally {
+    launching = null;
+    renderCommands();
+  }
+}
+
+function changeLibrary(id) {
+  library = id;
+  if (id) {
+    session.library = id;
+    scheduleSessionSave();
+  }
+  albumList = [];
+  listError = '';
+  refreshAfterList = false;
+  listRequest++;
+  listLoading = Boolean(id);
+  setOptions($('album'), [], '', id ? '加载相册…' : '暂无相册');
+  changeAlbum('');
+  renderJobs();
+  if (id) void loadAlbums(true);
+}
+
+function changeAlbum(name, user = false) {
+  album = name;
+  if (library && name && user) {
+    session.albums[library] = name;
+    scheduleSessionSave();
+  }
+  counts = null;
+  appliedCount = 0;
+  excluded.open = false;
+  show(excluded, false);
+  for (const pane of panes) {
+    pane.request++;
+    Object.assign(pane, {page: 0, target: 0, error: '', result: null, loading: false, queued: false});
+    pane.cards.replaceChildren();
+    renderPane(pane);
+  }
+  pruneViews();
+  renderWorkspace();
+  renderCounts();
+  renderCommands();
+  if (album) void loadPane(visiblePane, {user});
+}
+
+async function loadAlbums(reloadPages = false) {
+  if (!library) return;
+  refreshAfterList ||= reloadPages;
+  const id = library;
+  const request = ++listRequest;
+  const selectionAtStart = pickVersion;
+  const savingPicks = libraryWrites().some(view => view.picks || view.cropSaving || view.visibilitySaving);
+  if (!albumList.length) {
+    listLoading = true;
+    renderWorkspace();
+  }
+  try {
+    const result = await api('list', {library: id});
+    if (request !== listRequest) return;
+    if (savingPicks || selectionAtStart !== pickVersion || libraryWrites().some(view => view.picks || view.cropSaving || view.visibilitySaving)) {
+      const previous = new Map(albumList.map(entry => [entry.album, entry]));
+      for (const entry of result) {
+        const known = previous.get(entry.album);
+        if (!known) continue;
+        for (const field of selectionFields) entry[field] = known[field];
+      }
+    }
+    const focusHeading = document.activeElement === $('retry-library');
+    albumList = result;
+    listError = '';
+    const names = albumList.map(entry => entry.album);
+    const readyAlbum = albumList.find(entry => entry.ready > 0)?.album;
+    const currentEntry = albumList.find(entry => entry.album === album);
+    const defaultAlbum = currentEntry?.ready ? album : readyAlbum;
+    const next = [session.albums[id], defaultAlbum, album, names[0]]
+      .find(name => names.includes(name)) || '';
+    setOptions($('album'), albumList.map(entry => [entry.album, albumLabel(entry.album)]), next, '暂无相册');
+    const reload = refreshAfterList;
+    refreshAfterList = false;
+    if (next !== album) changeAlbum(next);
+    else if (reload && album) reloadPhotoPages();
+    if (focusHeading) $(album ? 'available-label' : 'album-title').focus();
+  } catch (error) {
+    if (request !== listRequest) return;
+    listError = `无法读取相册列表。${error.message}`;
+  } finally {
+    if (request === listRequest) {
+      listLoading = false;
+      renderWorkspace();
+      renderCommands();
+    }
+  }
+}
+
+function renderWorkspace() {
+  let title = '原图图库';
+  let message = '';
+  if (album) title = albumLabel(album);
+  else if (!overview) {
+    const failed = !$('overview-error').hidden;
+    title = failed ? '图库状态暂不可用' : '加载相册…';
+    if (!failed) message = '正在读取图库。';
+  } else if (!library) {
+    title = '开始整理原图';
+    if (!hasRoots()) message = '添加已授权的原图目录后，即可创建图库。';
+    else if (!overview.model_ready) message = '配置人脸检测模型后，即可扫描原图并生成方裁。';
+    else message = '选择要扫描的文件夹，建立第一个图库。';
+  } else {
+    title = overview.libraries.find(entry => entry.id === library)?.name || title;
+    const scan = scanJob();
+    if (listLoading) message = '正在读取相册列表。';
+    else if (activeStates.has(scan?.state)) message = '扫描发现图片后，相册会自动显示。';
+    else if (scan?.state === 'failed' || scan?.state === 'interrupted') message = '此次扫描未完成。可重新扫描图库。';
+    else message = '此图库没有可用的相册。添加原图后，可以重新扫描。';
+  }
+  if (listError) message = listError;
+  text($('album-title'), title);
+  show($('workspace-state'), Boolean(message));
+  $('workspace-state').toggleAttribute('data-error', Boolean(listError));
+  text($('workspace-message'), message);
+  show($('workspace-skeleton'), Boolean(message) && (!overview || (listLoading && !album)) && !listError);
+  show($('retry-library'), Boolean(listError));
+  show($('available'), Boolean(album));
+}
+
+function renderCounts() {
+  const current = counts && album;
+  show($('album-count'), Boolean(current));
+  if (current) text($('album-count'), `${counts.visible} 张可用 · ${counts.hidden} 张折叠`);
+  show(excluded, Boolean(current && counts.hidden));
+  if (current && counts.hidden) text($('excluded-label'), `折叠图片 · ${counts.hidden} 张`);
+  else excluded.open = false;
+  show($('view-folded'), Boolean(current && counts.visible === 0 && counts.hidden));
+}
+
+function renderPane(pane) {
+  const folded = pane === foldedPane;
+  const initial = !pane.result;
+  const size = pane.result?.page_size || 1;
+  const total = pane.result?.[folded ? 'hidden' : 'visible'] || 0;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const showLoading = pane.loading && (initial || pane.target !== pane.page || Boolean(pane.error));
+  let message = pane.error;
+  if (showLoading) message = initial ? `正在加载${folded ? '折叠' : '可用'}图片…` : `正在加载第 ${pane.target + 1} 页…`;
+  if (!message && !initial && !total) {
+    const entry = albumList.find(item => item.album === album);
+    if (!folded && entry?.ready < entry?.total && !counts?.hidden) message = '图片完成预处理后会显示在这里。';
+    else message = folded ? '这一相册暂无折叠图片。' : '这一相册暂无可用图片。';
+  }
+  show(pane.state, Boolean(message));
+  pane.state.toggleAttribute('data-error', Boolean(pane.error && !pane.loading));
+  text(pane.message, message);
+  show(pane.skeleton, showLoading);
+  show(pane.retry, Boolean(pane.error));
+  pane.retry.setAttribute('aria-disabled', String(pane.loading));
+  show(pane.nav, pages > 1);
+  if (pages > 1) text(pane.pageLabel, `第 ${pane.page + 1} / ${pages} 页`);
+  disable(pane.prev, pane.loading || pane.page === 0);
+  disable(pane.next, pane.loading || pane.page >= pages - 1);
+}
+
+function reloadPhotoPages() {
+  void loadPane(visiblePane);
+  if (excluded.open && !excluded.hidden) void loadPane(foldedPane);
+}
+
+async function loadPane(pane, {page = pane.target, user = false, jump = false} = {}) {
+  const folded = pane === foldedPane;
+  if (!album || (folded && (!excluded.open || excluded.hidden))) return;
+  if (!user && pane.loading) {
+    pane.queued = true;
     return;
   }
-  const query={library,album};
-  const result=await api('page',{...query,page:visiblePage});
-  if (version!==revision) return;
-  if (visiblePage && !result.items.length){visiblePage--;return load();}
-  $('photos').replaceChildren(...result.items.map(photo));
-  if (focusId) {
-    const restored = $('photos').querySelector(`input[data-note-id="${focusId}"]`);
-    if (restored) {
-      restored.focus({preventScroll:true});
-      if (focusStart !== null) restored.setSelectionRange(focusStart, focusStart);
+  const request = ++pane.request;
+  const origin = document.activeElement;
+  const keyboardOrigin = user && origin?.matches(':focus-visible');
+  const retainedFocus = () => document.activeElement === origin || document.activeElement === document.body;
+  const valid = () => request === pane.request && (!folded || excluded.open);
+  const query = {library, album};
+  if (folded) query.hidden = 1;
+  pane.target = page;
+  pane.loading = true;
+  renderPane(pane);
+  try {
+    // Results requested before a committed edit may carry the previous values or folder membership.
+    while (valid()) {
+      const version = writeVersion;
+      const read = ++countRequest;
+      const result = await api('page', {...query, page});
+      if (!valid()) return;
+      if (version !== writeVersion) continue;
+      const total = folded ? result.hidden : result.visible;
+      const end = Math.max(0, Math.ceil(total / result.page_size) - 1);
+      if (page > end) {
+        page = end;
+        continue;
+      }
+      const focusHeading = document.activeElement === pane.retry || (jump && retainedFocus());
+      pane.error = '';
+      const before = pane.result?.items.map(row => row.id).join(',');
+      pane.result = result;
+      pane.page = pane.target = page;
+      if (read >= appliedCount) {
+        appliedCount = read;
+        counts = {visible: result.visible, hidden: result.hidden};
+        renderCounts();
+      }
+      reconcileCards(pane.cards, result.items);
+      if (focusHeading) {
+        const target = $(folded && !excluded.hidden ? 'excluded-label' : 'available-label');
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block: 'start'});
+      }
+      if (user && result.items.length && before !== result.items.map(row => row.id).join(',')) animateVisible(pane.cards, 'region');
+      break;
+    }
+  } catch (error) {
+    if (valid()) pane.error = `无法读取${folded ? '折叠' : '可用'}图片。${error.message}`;
+  } finally {
+    if (request === pane.request) {
+      pane.loading = false;
+      renderPane(pane);
+      if (pane.error && keyboardOrigin && retainedFocus()) pane.retry.focus({preventScroll: true});
+      pruneViews();
+      const queued = pane.queued;
+      pane.queued = false;
+      if (queued && !pane.error) void loadPane(pane);
     }
   }
-  $('album-count').textContent=`${result.visible} 张可用预览 · ${result.hidden} 张折叠`;
-  if (!result.items.length) $('photos').append(el('p','本页没有可用图片。'));
-  pageNav('visible-nav',visiblePage,result.visible,result.page_size,p=>{visiblePage=p;return load();});
-  $('excluded').hidden=!result.hidden;
-  $('excluded-label').textContent=`折叠图片 · ${result.hidden} 张`;
-  if (!$('excluded').open || !result.hidden) {$('hidden-photos').replaceChildren();return;}
-  const hidden=await api('page',{...query,page:hiddenPage,hidden:1});
-  if (version!==revision || !$('excluded').open) return;
-  if (hiddenPage && !hidden.items.length) {hiddenPage--;return load();}
-  $('hidden-photos').replaceChildren(...hidden.items.map(photo));
-  pageNav('hidden-nav',hiddenPage,hidden.hidden,hidden.page_size,p=>{hiddenPage=p;return load();});
 }
-function media(row,mode){return `/album-media/${row.id}/${mode}`;}
-function photo(row) {
-  const card=el('article',undefined,'album-photo'), title=el('header');
-  const name=row.relative.split('/').at(-1);
-  title.append(el('strong',name));
-  if (row.reason_label) title.append(el('p',row.reason_label));
-  const frame=el('div',undefined,'album-pair');
-  const actions=el('div',undefined,'photo-actions');
-  const note=el('input');note.placeholder='标注或折叠理由';note.maxLength=4000;
-  note.dataset.noteId=String(row.id);
-  note.value=drafts.has(String(row.id)) ? drafts.get(String(row.id)) : row.note;
-  note.addEventListener('input',()=>drafts.set(String(row.id),note.value));
-  note.setAttribute('aria-label',`${name} 标注`);
-  async function save(data,reload=false) {
-    await api('choose',null,{id:row.id,note:note.value,...data});
-    drafts.delete(String(row.id));
-    tell('已保存'); await list(false,reload);
+
+function media(row, mode) {
+  const query = new URLSearchParams();
+  if (row.media_version) query.set('v', row.media_version);
+  if (mode === 'crop' && row.box) query.set('box', row.box.join(','));
+  return `/album-media/${row.id}/${mode}${query.size ? `?${query}` : ''}`;
+}
+
+function retryURL(url, attempt) {
+  return attempt ? `${url}${url.includes('?') ? '&' : '?'}retry=${attempt}` : url;
+}
+
+function buildSlot(view, mode, label) {
+  const figure = el('figure', '', 'photo-slot');
+  const stage = el('div', '', 'preview-stage');
+  const preview = button('', event => openEditor(view, mode, event.currentTarget), 'preview-open');
+  preview.dataset.preview = mode;
+  describe(preview, `查看 ${view.name} 的${label}`);
+  const state = el('div', '', 'preview-state');
+  const status = el('p', '', 'quiet');
+  const retry = button('重试预览', () => {
+    const focused = retry.matches(':focus-visible');
+    requestPreview(slot);
+    if (focused) preview.focus({preventScroll: true});
+  });
+  retry.dataset.previewRetry = mode;
+  describe(retry, `重试预览 · ${view.name} 的${label}`);
+  state.append(status, retry);
+  stage.append(preview, state);
+  const caption = el('figcaption');
+  const pickLabel = el('label', '', 'photo-pick');
+  const pick = el('input');
+  pick.type = 'checkbox';
+  pick.dataset.pick = mode;
+  describe(pick, `选用${label} · ${view.name}`);
+  pick.addEventListener('change', () => changePick(view, `${mode}_pick`, pick.checked));
+  pickLabel.append(pick, el('span', `选用${label}`));
+  caption.append(pickLabel);
+  figure.append(stage, caption);
+  const slot = {figure, preview, state, status, retry, pick, url: '', attempt: 0};
+  return slot;
+}
+
+function renderPreview(slot, message, failed = false) {
+  // Keep a valid hit target while a lazy image loads. A first-load failure replaces it with a retry button.
+  show(slot.preview, Boolean(slot.image || (slot.url && !failed)));
+  show(slot.state, Boolean(message));
+  slot.state.classList.toggle('has-image', Boolean(slot.image));
+  text(slot.status, message);
+  show(slot.retry, failed);
+}
+
+function requestPreview(slot, animate = false) {
+  slot.incoming?.remove();
+  if (!slot.url) return;
+  const image = el('img');
+  image.alt = '';
+  image.loading = 'lazy';
+  image.decoding = 'async';
+  image.draggable = false;
+  image.dataset.pending = '';
+  slot.incoming = image;
+  image.addEventListener('load', async () => {
+    await image.decode().catch(() => {});
+    if (slot.incoming !== image) return;
+    const previous = slot.image;
+    slot.incoming = null;
+    slot.image = image;
+    delete image.dataset.pending;
+    renderPreview(slot, '');
+    if (previous && animate && onScreen(slot.preview)) {
+      image.classList.add('preview-swap');
+      const fade = image.getAnimations()[0];
+      if (fade) {
+        void fade.finished.catch(() => {}).then(() => previous.remove());
+        return;
+      }
+    }
+    previous?.remove();
+  }, {once: true});
+  image.addEventListener('error', () => {
+    if (slot.incoming !== image) return;
+    slot.incoming = null;
+    image.remove();
+    const focused = !slot.image && slot.preview.matches(':focus-visible');
+    renderPreview(slot, slot.image ? '更新的预览未能加载' : '预览未能加载', true);
+    if (focused) slot.retry.focus({preventScroll: true});
+  }, {once: true});
+  image.src = retryURL(slot.url, slot.attempt++);
+  slot.preview.append(image);
+  renderPreview(slot, slot.image ? '' : '正在加载预览…');
+}
+
+function updatePreview(view, mode, animate = false) {
+  const slot = view[mode];
+  const row = view.row;
+  const available = Boolean(row.width && (mode === 'full' || row.box));
+  const url = available ? media(row, mode) : '';
+  if (url === slot.url && (url || slot.unavailable)) return;
+  slot.url = url;
+  slot.attempt = 0;
+  if (available) {
+    slot.unavailable = false;
+    requestPreview(slot, animate);
+  } else {
+    slot.unavailable = true;
+    slot.preview.replaceChildren();
+    slot.image = slot.incoming = null;
+    renderPreview(slot, mode === 'crop' ? '暂无方裁' : '原图无法读取');
   }
-  for (const [mode,label,key] of [['crop','胸肩以上方裁','crop_pick'],['full','原图','full_pick']]) {
-    const figure=el('figure');
-    const available=Boolean(row.width && (mode==='full'||row.box));
-    if (available) {
-      const pic=el('img');pic.loading='lazy';pic.decoding='async';pic.alt=label;pic.onload=()=>pic.classList.add('loaded');pic.src=media(row,mode);
-      const zoom=button(undefined,()=>openEditor(row,mode==='crop'));zoom.setAttribute('aria-label',`查看${label}`);zoom.append(pic);figure.append(zoom);
-    } else figure.append(el('div',row.width?'等待设置方裁':'无法读取','no-crop'));
-    const pick=el('input');pick.type='checkbox';pick.checked=Boolean(row[key]);pick.disabled=!available;
-    pick.addEventListener('change',async()=>{
-      const checked=pick.checked;pick.disabled=true;
-      try{await save({[key]:checked});}catch(error){pick.checked=!checked;tell(error.message);}finally{pick.disabled=false;}
-    });
-    const caption=el('label');caption.append(pick,document.createTextNode(` 选入训练集 · ${label}`));figure.append(caption);frame.append(figure);
+}
+
+function makePhoto(row) {
+  const card = $('photo-template').content.firstElementChild.cloneNode(true);
+  const id = String(row.id);
+  const name = row.relative.split('/').at(-1);
+  const view = {id, card, library, album, row, name, key: JSON.stringify([library, id, row.relative])};
+  card.dataset.photoId = id;
+  card.querySelector('.photo-name').textContent = name;
+  card.querySelector('.photo-name').title = row.relative;
+  view.reason = card.querySelector('.photo-reason');
+  view.crop = buildSlot(view, 'crop', '方裁');
+  view.full = buildSlot(view, 'full', '原图');
+  card.querySelector('.album-pair').append(view.crop.figure, view.full.figure);
+  view.pickStatus = card.querySelector('.photo-pick-status');
+  view.pickRetry = card.querySelector('[data-retry-pick]');
+  view.pickRetry.addEventListener('click', () => {
+    if (view.pickRetry.matches(':focus-visible')) {
+      const slot = view.picks?.uncertain.has('crop_pick') && !view.crop.pick.disabled ? view.crop : view.full;
+      slot.pick.focus({preventScroll: true});
+    }
+    void persistPicks(view);
+  });
+  describe(view.pickRetry, `重试保存 ${name} 的选择`);
+  view.edit = card.querySelector('[data-edit-crop]');
+  view.edit.addEventListener('click', () => openEditor(view, 'edit', view.edit));
+  view.undoCrop = card.querySelector('[data-undo-crop]');
+  view.undoCrop.addEventListener('click', () => undoSavedCrop(view));
+  view.undoFeedback = card.querySelector('.crop-undo-feedback');
+  view.fold = card.querySelector('[data-photo-visibility]');
+  view.fold.addEventListener('click', () => changeVisibility(view, isFolded(view.row) ? 'show' : 'hide'));
+  view.notes = card.querySelector('.photo-note');
+  view.note = card.querySelector('.note-input');
+  view.note.dataset.noteId = id;
+  describe(view.note, `${name} 的标注或折叠理由`);
+  view.noteState = card.querySelector('.note-state');
+  view.noteFeedback = card.querySelector('.note-feedback');
+  view.noteSave = card.querySelector('[data-save-note]');
+  view.noteDiscard = card.querySelector('[data-discard-note]');
+  view.note.addEventListener('input', () => setNoteDraft(view, view.note.value));
+  card.querySelector('.note-form').addEventListener('submit', event => {
+    event.preventDefault();
+    void saveNote(view);
+  });
+  view.noteDiscard.addEventListener('click', () => {
+    if (view.noteDiscard.matches(':focus-visible')) view.note.focus({preventScroll: true});
+    setNoteDraft(view, view.row.note || '');
+  });
+  if (session.notes[view.key]) view.notes.open = true;
+  return view;
+}
+
+function reconcileCards(container, rows) {
+  const wanted = new Set();
+  rows.forEach((row, index) => {
+    const id = String(row.id);
+    const view = views.get(id) || makePhoto(row);
+    views.set(id, view);
+    wanted.add(view.card);
+    const previous = view.row;
+    if (view.picks || view.cropSaving) row.crop_pick = previous.crop_pick;
+    if (view.picks) row.full_pick = previous.full_pick;
+    if (view.noteSaving) row.note = previous.note;
+    if (view.visibilitySaving) row.visibility = previous.visibility;
+    if (view.cropSaving) {
+      row.box = previous.box;
+      row.manual_crop = previous.manual_crop;
+    }
+    view.row = row;
+    const draft = session.crops[view.key];
+    if (draft && !draft.stale && !cropDraft(view)) {
+      draft.stale = true;
+      scheduleSessionSave();
+      renderCommands();
+    }
+    renderPhoto(view);
+    if (container.children[index] !== view.card) container.insertBefore(view.card, container.children[index] || null);
+    if (editor?.view === view) renderEditor();
+  });
+  for (const node of [...container.children]) {
+    if (!wanted.has(node)) node.remove();
   }
-  const hidden=row.visibility==='hide'||(row.visibility==='auto'&&row.reason);
-  actions.append(note,button('保存标注',()=>save({})),button(hidden?'移到可用':'折叠此图',()=>save({visibility:hidden?'show':'hide'},true)));
-  if (row.width) actions.append(button('调整方裁',()=>openEditor(row,true)));
-  card.append(title,frame,actions);return card;
 }
-function updateOutline(){
-  const {width,height}=editorRow;
-  const size=Number($('crop-side').value);
-  $('crop-x').max=width-size; $('crop-y').max=height-size;
-  const style=$('crop-outline').style;
-  style.left=`${100*Number($('crop-x').value)/width}%`;
-  style.top=`${100*Number($('crop-y').value)/height}%`;
-  style.width=`${100*size/width}%`;style.height=`${100*size/height}%`;
-}
-function openEditor(row,adjust){
-  editorRow=row;
-  $('editor-title').textContent=adjust?'调整方裁':'原图细节';
-  $('editor-error').textContent='';$('editor-img').src=media(row,'detail');
-  $('editor-controls').hidden=!adjust;$('crop-outline').hidden=!adjust;
-  if(adjust){
-    const side=Math.min(row.width,row.height);
-    const [x,y,size]=row.box||[Math.round((row.width-side)/2),Math.round((row.height-side)/2),side];
-    $('crop-side').max=side;$('crop-side').value=size;
-    $('crop-x').max=row.width-size;$('crop-y').max=row.height-size;
-    $('crop-x').value=x;$('crop-y').value=y;updateOutline();
+
+function pruneViews() {
+  if (panes.some(pane => pane.loading)) return;
+  for (const [id, view] of views) {
+    if (!view.card.isConnected && !view.picks && !view.noteSaving && !view.cropSaving && !view.visibilitySaving && editor?.view !== view) {
+      views.delete(id);
+    }
   }
-  $('editor').showModal();
 }
-async function saveBox(box){
-  $('editor-error').textContent='';
-  try{await api('choose',null,{id:editorRow.id,box});$('editor').close();tell('已保存方裁');await load();}
-  catch(error){$('editor-error').textContent=error.message;}
+
+function isFolded(row) {
+  return row.visibility === 'hide' || (row.visibility === 'auto' && Boolean(row.reason));
 }
-async function launch(path){
-  const job=await api('scan',null,{path});tell('预处理已启动'); $('picker').open=false;await status(job.library);
+
+function canCrop(row) {
+  return Math.min(row.width, row.height) >= 16;
 }
-function bind(id,event,fn){$(id).addEventListener(event,()=>Promise.resolve().then(fn).catch(e=>tell(e.message)));}
-bind('library','change',()=>status($('library').value));
-bind('album','change',()=>{visiblePage=0;hiddenPage=0;$('excluded').open=false;return load();});
-bind('up','click',()=>browse(folder.parent));
-bind('scan','click',()=>launch(folder.path));
-bind('refresh','click',async()=>{await api('scan',null,{library:$('library').value});await status($('library').value);});
-bind('export','click',async()=>{await api('export',null,{library:$('library').value}); await status();});
-bind('excluded','toggle',()=>{if($('excluded').open)return load();hiddenPage=0;$('hidden-photos').replaceChildren();});
-for(const id of ['crop-x','crop-y','crop-side']) bind(id,'input',updateOutline);
-bind('save-box','click',()=>saveBox(['crop-x','crop-y','crop-side'].map(id=>Number($(id).value))));
-bind('reset-box','click',()=>saveBox(null));
-Promise.all([status(),browse()]).catch(e=>tell(e.message));
+
+function renderPhoto(view, animateCrop = false) {
+  text(view.reason, view.row.reason_label || '');
+  show(view.reason, Boolean(view.row.reason_label));
+  updatePreview(view, 'crop', animateCrop);
+  updatePreview(view, 'full');
+  renderPicks(view);
+  renderNote(view);
+  const draft = cropDraft(view);
+  show(view.edit, canCrop(view.row));
+  if (view.cropSaving) view.edit.setAttribute('aria-disabled', 'true');
+  else view.edit.removeAttribute('aria-disabled');
+  text(view.edit, draft ? '继续方裁草稿' : '调整方裁');
+  describe(view.edit, `${view.edit.textContent} · ${view.name}`);
+  const foldLabel = isFolded(view.row) ? '移到可用' : '折叠此图';
+  text(view.fold, view.visibilitySaving ? '正在保存…' : foldLabel);
+  describe(view.fold, `${foldLabel} · ${view.name}`);
+  view.fold.toggleAttribute('aria-busy', Boolean(view.visibilitySaving));
+  if (view.visibilitySaving) view.fold.setAttribute('aria-disabled', 'true');
+  else view.fold.removeAttribute('aria-disabled');
+}
+
+async function writePhoto(view, changes) {
+  const {id, media_version} = view.row;
+  await api('choose', null, {id, media_version, ...changes});
+  writeVersion++;
+}
+
+function renderPicks(view) {
+  const selected = view.picks?.desired || view.row;
+  const slots = [view.crop, view.full];
+  slots.forEach((slot, index) => {
+    const checked = Boolean(selected[pickFields[index]]);
+    if (slot.pick.checked !== checked) slot.pick.checked = checked;
+    disable(slot.pick, !slot.url || Boolean(view.cropSaving));
+  });
+  const error = view.picks?.error;
+  const message = error ? `选择未保存。${error}` : (view.picks?.running ? '正在保存选择…' : (view.pickSaved ? '选择已保存' : ''));
+  text(view.pickStatus, message);
+  show(view.pickRetry, Boolean(error));
+  view.pickStatus.toggleAttribute('data-error', Boolean(error));
+  renderCropUndo(view);
+}
+
+function changePick(view, key, checked) {
+  view.picks ||= {
+    desired: {crop_pick: Boolean(view.row.crop_pick), full_pick: Boolean(view.row.full_pick)},
+    uncertain: new Set(), revision: 0,
+  };
+  view.picks.desired[key] = checked;
+  view.picks.revision++;
+  void persistPicks(view, true);
+}
+
+function applySelectionChange(view, patch) {
+  const updated = {...view.row, ...patch};
+  const entry = view.library === library && albumList.find(item => item.album === view.album);
+  if (entry) addPickDelta(entry, view.row, updated);
+  view.row = updated;
+  pickVersion++;
+}
+
+async function persistPicks(view, animateCount = false) {
+  const picks = view.picks;
+  if (!picks) return;
+  if (picks.running) {
+    renderPicks(view);
+    renderCommands(animateCount);
+    return;
+  }
+  picks.running = true;
+  picks.error = '';
+  renderPicks(view);
+  renderCommands(animateCount);
+  let saved = false;
+  try {
+    for (;;) {
+      const keys = pickFields.filter(key => picks.uncertain.has(key) || picks.desired[key] !== Boolean(view.row[key]));
+      if (!keys.length) {
+        view.picks = null;
+        view.pickSaved = saved;
+        return;
+      }
+      const revision = picks.revision;
+      const patch = Object.fromEntries(keys.map(key => [key, picks.desired[key]]));
+      try {
+        await writePhoto(view, patch);
+        applySelectionChange(view, patch);
+        for (const key of keys) picks.uncertain.delete(key);
+        saved = true;
+      } catch (error) {
+        // A lost response may follow a committed write. Retrying the final desired values is safe.
+        for (const key of keys) picks.uncertain.add(key);
+        if (revision === picks.revision) {
+          picks.error = error.message;
+          return;
+        }
+      }
+    }
+  } finally {
+    picks.running = false;
+    renderPicks(view);
+    renderCommands();
+    if (saved && view.library === library) void loadAlbums();
+    if (editor?.view === view) renderEditor();
+    pruneViews();
+  }
+}
+
+function renderNote(view) {
+  const draft = session.notes[view.key];
+  const value = draft ? draft.value : (view.row.note || '');
+  const dirty = Boolean(draft);
+  if (view.note.value !== value) view.note.value = value;
+  text(view.noteState, dirty ? '未保存' : (value ? '已保存' : ''));
+  view.noteState.toggleAttribute('data-draft', dirty);
+  const message = view.noteSaving ? '正在保存标注…' : (view.noteError || '');
+  text(view.noteFeedback, message);
+  view.noteFeedback.toggleAttribute('data-error', Boolean(view.noteError));
+  text(view.noteSave, view.noteError ? '重试保存标注' : '保存标注');
+  disable(view.noteSave, !dirty || Boolean(view.noteSaving));
+  show(view.noteDiscard, dirty && !view.noteSaving);
+}
+
+function setNoteDraft(view, value) {
+  if (value === (view.row.note || '')) delete session.notes[view.key];
+  else session.notes[view.key] = {library: view.library, value};
+  view.noteError = '';
+  scheduleSessionSave();
+  renderNote(view);
+  renderCommands();
+}
+
+async function saveNote(view) {
+  const draft = session.notes[view.key];
+  if (!draft || view.noteSaving) return;
+  const {value} = draft;
+  if (view.noteSave.matches(':focus-visible')) view.note.focus({preventScroll: true});
+  view.noteSaving = true;
+  view.noteError = '';
+  renderNote(view);
+  renderCommands();
+  try {
+    await writePhoto(view, {note: value});
+    view.row.note = value;
+    setNoteDraft(view, view.note.value);
+  } catch (error) {
+    view.noteError = `标注未保存。${error.message}`;
+  } finally {
+    view.noteSaving = false;
+    renderNote(view);
+    renderCommands();
+    pruneViews();
+  }
+}
+
+function refreshVisibility(view, wasFolded) {
+  if (view.library !== library || view.album !== album) return;
+  const previousPane = wasFolded ? foldedPane : visiblePane;
+  if (isFolded(view.row) !== wasFolded && view.card.parentElement === previousPane.cards) view.card.remove();
+  reloadPhotoPages();
+}
+
+async function changeVisibility(view, visibility, undo) {
+  if (view.visibilitySaving) return;
+  const previous = view.row.visibility;
+  const wasFolded = isFolded(view.row);
+  const picked = isPicked(view.row);
+  const focusOrigin = undo ? $('undo-visibility') : view.fold;
+  const shouldMoveFocus = () => focusOrigin.matches(':focus-visible');
+  view.visibilitySaving = true;
+  renderPhoto(view);
+  renderCommands();
+  try {
+    await writePhoto(view, {visibility});
+    applySelectionChange(view, {visibility});
+    const focus = shouldMoveFocus();
+    if (undo) {
+      announce(`已撤销 ${view.name} 的移动。`, {undo: undoVisibility === undo ? null : undefined});
+      if (focus && view.library === library && view.album === album) $('available-label').focus({preventScroll: true});
+    } else {
+      const message = isFolded(view.row) ? `已折叠 ${view.name}。` : `已将 ${view.name} 移到可用图片。`;
+      const action = {name: view.name, run: () => changeVisibility(views.get(view.id) || view, previous, action)};
+      announce(message, {undo: action, focusUndo: focus});
+    }
+    refreshVisibility(view, wasFolded);
+  } catch (error) {
+    const retry = undo === undoVisibility ? undo : undefined;
+    announce(`${undo ? '无法撤销移动。' : '无法移动图片。'}${error.message}`, {error: true, undo: retry, focusUndo: Boolean(retry && shouldMoveFocus())});
+  } finally {
+    view.visibilitySaving = false;
+    renderPhoto(view);
+    renderCommands();
+    if ((picked || isPicked(view.row)) && view.library === library) void loadAlbums();
+    pruneViews();
+  }
+}
+
+function sourceVersion(row) {
+  return row.media_version || `${row.width}×${row.height}`;
+}
+
+function cropDraft(view) {
+  const draft = session.crops[view.key];
+  return draft?.version === sourceVersion(view.row) ? draft : null;
+}
+
+function savedCrop(row) {
+  return {manual: Boolean(row.manual_crop), box: row.box || null};
+}
+
+function sameCrop(first, second) {
+  return first.manual === second.manual && String(first.box) === String(second.box);
+}
+
+function suggestedCrop(row) {
+  const side = Math.max(16, Math.round(Math.min(row.width, row.height) * 0.76));
+  return {manual: true, box: [Math.round((row.width - side) / 2), Math.round((row.height - side) / 2), side]};
+}
+
+function openEditor(view, mode, opener) {
+  if (mode === 'edit' && (!canCrop(view.row) || view.cropSaving)) return;
+  if (mode === 'crop' && !view.row.box) return;
+  if (dialog.open) return;
+  editor = {view, mode, opener};
+  if (mode === 'edit') beginCrop();
+  else renderEditorMode();
+  dialog.showModal();
+  loadEditorMedia();
+}
+
+function beginCrop() {
+  const {view} = editor;
+  if (view.cropSaving) return;
+  const row = view.row;
+  editor.mode = 'edit';
+  editor.source = {width: row.width, height: row.height, version: sourceVersion(row), token: row.media_version};
+  const draft = cropDraft(view);
+  editor.saved = draft?.base || savedCrop(row);
+  editor.draft = draft || (row.box ? editor.saved : suggestedCrop(row));
+  editor.error = '';
+  renderEditorMode();
+  if (dialog.open) {
+    $('close-editor').focus();
+    loadEditorMedia();
+  }
+}
+
+function renderEditorMode() {
+  const {view, mode} = editor;
+  dialog.dataset.mode = mode;
+  const title = mode === 'edit' ? '手动方裁' : (mode === 'crop' ? '方裁预览' : '原图预览');
+  const {width, height} = editor.source || view.row;
+  text($('editor-title'), title);
+  text($('editor-source'), `${view.name} · ${width} × ${height}`);
+  editorImage.alt = mode === 'crop' ? `${view.name} 的方裁` : `${view.name} 的原图`;
+  const ratio = mode === 'crop' ? 1 : width / height;
+  $('editor-frame').style.setProperty('--image-ratio', ratio);
+  show($('edit-from-preview'), mode !== 'edit' && canCrop(view.row));
+  show($('editor-controls'), mode === 'edit');
+  show(cropOutline, false);
+  text($('editor-error'), '');
+}
+
+function closeEditor() {
+  if (!editor) return;
+  const {opener} = editor;
+  editor = null;
+  dialog.close();
+  if (opener?.isConnected && opener.getClientRects().length) opener.focus({preventScroll: true});
+  else if (album) $('available-label').focus({preventScroll: true});
+  storeSession();
+  pruneViews();
+}
+
+function setEditorMedia(state) {
+  const ready = state === 'ready';
+  const failed = state === 'failed';
+  const retry = $('retry-editor-image');
+  const retrying = state === 'loading' && !retry.hidden;
+  const focusControl = ready && document.activeElement === retry;
+  editor.mediaState = state;
+  show(editorImage, ready);
+  show($('editor-media-state'), !ready);
+  show(retry, failed || retrying);
+  retry.setAttribute('aria-disabled', String(retrying));
+  text($('editor-media-text'), failed ? '无法加载预览。' : (ready ? '' : '正在加载预览…'));
+  renderEditor();
+  if (focusControl) (cropOutline.hidden ? $('close-editor') : cropOutline).focus();
+}
+
+function loadEditorMedia(retry = false) {
+  if (retry && editor.mediaState === 'loading') return;
+  if (!retry) show($('retry-editor-image'), false);
+  const {view, mode} = editor;
+  const original = media(view.row, mode === 'crop' ? 'crop' : 'detail');
+  editor.mediaAttempt = retry ? (editor.mediaAttempt || 0) + 1 : 0;
+  const url = retryURL(original, editor.mediaAttempt);
+  editor.mediaURL = url;
+  const current = editorImage.getAttribute('src');
+  if (current === url && editorImage.complete && editorImage.naturalWidth) {
+    setEditorMedia('ready');
+    return;
+  }
+  setEditorMedia('loading');
+  if (current === url && editorImage.complete) setEditorMedia('failed');
+  else if (current !== url) editorImage.src = url;
+}
+
+function renderEditor() {
+  if (!editor || editor.mode !== 'edit') return;
+  const {view, draft, source, saved} = editor;
+  const changed = !sameCrop(draft, saved);
+  const sourceChanged = source.version !== sourceVersion(view.row);
+  const cropChanged = !sameCrop(saved, savedCrop(view.row));
+  const saving = Boolean(view.cropSaving);
+  const ready = editor.mediaState === 'ready';
+  const valid = ready && !sourceChanged;
+  show(cropOutline, Boolean(draft.box && valid));
+  show($('crop-ranges'), Boolean(draft.box));
+  show($('editor-help'), Boolean(draft.box));
+  disable(cropHandle, saving);
+  if (draft.box) {
+    const [x, y, side] = draft.box;
+    const limits = [source.width - side, source.height - side, Math.min(source.width, source.height)];
+    for (let index = 0; index < ranges.length; index++) {
+      const input = ranges[index];
+      const value = String(draft.box[index]);
+      if (input.max !== String(limits[index])) input.max = limits[index];
+      if (input.value !== value) input.value = value;
+      text(rangeValues[index], `${value} px`);
+      disable(input, !valid || saving || Number(input.max) === Number(input.min));
+    }
+    cropOutline.style.left = `${100 * x / source.width}%`;
+    cropOutline.style.top = `${100 * y / source.height}%`;
+    cropOutline.style.width = `${100 * side / source.width}%`;
+    cropOutline.style.height = `${100 * side / source.height}%`;
+  }
+  const hasDraft = Boolean(cropDraft(view));
+  const canReset = draft.manual && (Boolean(view.row.auto_box) || (saved.manual && Object.hasOwn(view.row, 'auto_box')));
+  show($('reset-box'), canReset);
+  disable($('reset-box'), !valid || saving);
+  show($('discard-box'), hasDraft);
+  disable($('discard-box'), saving);
+  text($('discard-box'), cropChanged ? '放弃草稿并载入最新方裁' : '放弃草稿');
+  show($('start-box'), !draft.box);
+  disable($('start-box'), !valid || saving);
+  disable($('save-box'), !valid || cropChanged || !changed || saving || Boolean(view.picks));
+  text($('save-box'), saving ? '正在保存…' : (editor.error ? '重试保存方裁' : '保存方裁'));
+  let status = '';
+  if (view.picks) status = view.picks.error ? '请先返回图片卡片，处理未保存的选择。' : '正在保存训练图片选择…';
+  else if (!draft.box) status = view.row.crop_pick ? '保存后将移除方裁并取消选择。' : '这张图片没有自动方裁。';
+  else if (hasDraft) status = draft.manual ? '方裁草稿已保留，保存后用于预览和导出。' : '已预览自动方裁，保存后生效。';
+  else if (!saved.box) status = '已建议居中方裁，可以微调后保存。';
+  text($('crop-status'), status);
+  $('crop-status').toggleAttribute('data-draft', hasDraft);
+  let error = editor.error || '';
+  if (cropChanged) error = '已保存的方裁发生了变化。草稿仍保留，可放弃草稿并载入最新方裁。';
+  if (sourceChanged) error = '原图已更新。请关闭编辑器，再打开并检查新原图。';
+  text($('editor-error'), error);
+}
+
+function setCropDraft(draft, keepDraft = true) {
+  const {view, source, saved} = editor;
+  const hadDraft = Boolean(cropDraft(view));
+  editor.draft = draft;
+  editor.error = '';
+  if (!keepDraft || sameCrop(saved, draft)) delete session.crops[view.key];
+  else session.crops[view.key] = {...draft, base: saved, library: view.library, version: source.version};
+  scheduleSessionSave();
+  renderEditor();
+  if (hadDraft !== Boolean(cropDraft(view))) {
+    renderPhoto(view);
+    renderCommands();
+  }
+}
+
+const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
+
+function adjustCrop(x, y, side, resize = false) {
+  const {view, source, draft} = editor;
+  if (view.cropSaving || source.version !== sourceVersion(view.row) || editor.mediaState !== 'ready') return;
+  const max = resize ? Math.min(source.width - x, source.height - y) : Math.min(source.width, source.height);
+  side = clamp(side, 16, max);
+  x = clamp(x, 0, source.width - side);
+  y = clamp(y, 0, source.height - side);
+  const adjusted = {manual: true, box: [x, y, side]};
+  if (String(adjusted.box) === String(draft.box)) return;
+  setCropDraft(String(adjusted.box) === String(editor.saved.box) ? editor.saved : adjusted);
+}
+
+function startCropDrag(event) {
+  if (!editor?.draft.box || editor.view.cropSaving || editor.drag || event.button !== 0) return;
+  event.preventDefault();
+  const resize = event.target === cropHandle;
+  (resize ? cropHandle : cropOutline).focus({preventScroll: true});
+  cropOutline.setPointerCapture(event.pointerId);
+  const rect = $('editor-frame').getBoundingClientRect();
+  editor.drag = {id: event.pointerId, x: event.clientX, y: event.clientY, rect, box: editor.draft.box, resize};
+}
+
+function moveCropDrag(event) {
+  const drag = editor?.drag;
+  if (!drag || drag.id !== event.pointerId) return;
+  const [x, y, side] = drag.box;
+  const dx = (event.clientX - drag.x) * editor.source.width / drag.rect.width;
+  const dy = (event.clientY - drag.y) * editor.source.height / drag.rect.height;
+  if (drag.resize) adjustCrop(x, y, side + (Math.abs(dx) > Math.abs(dy) ? dx : dy), true);
+  else adjustCrop(x + dx, y + dy, side);
+}
+
+function cropKeys(event) {
+  const movement = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[event.key];
+  if (!movement || !editor?.draft.box) return;
+  event.preventDefault();
+  const amount = event.shiftKey ? 10 : 1;
+  const [dx, dy] = movement;
+  const [x, y, side] = editor.draft.box;
+  if (event.target === cropHandle) adjustCrop(x, y, side + (dx + dy) * amount, true);
+  else adjustCrop(x + dx * amount, y + dy * amount, side);
+}
+
+function renderCropUndo(view) {
+  let undo = session.cropUndos[view.key];
+  if (undo && !view.cropSaving && (undo.version !== sourceVersion(view.row) || !sameCrop(undo.after, savedCrop(view.row)))) {
+    delete session.cropUndos[view.key];
+    scheduleSessionSave();
+    view.undoError = '方裁已发生变化。已保留当前方裁。';
+    undo = null;
+  }
+  const selectionChanged = undo && 'crop_pick' in undo.after && undo.after.crop_pick !== Boolean(view.row.crop_pick);
+  const busy = view.cropSaving === 'undo';
+  const label = busy ? '正在撤销…' : (view.undoError ? '重试撤销方裁' : '撤销方裁');
+  show(view.undoCrop, Boolean(undo));
+  disable(view.undoCrop, !undo || Boolean(view.picks || view.cropSaving || selectionChanged));
+  text(view.undoCrop, label);
+  describe(view.undoCrop, `${label} · ${view.name}`);
+  const message = selectionChanged ? '方裁的选用状态已更改。恢复原来的选择后可以撤销。' : (view.undoError || '');
+  text(view.undoFeedback, message);
+  view.undoFeedback.toggleAttribute('data-error', Boolean(view.undoError));
+}
+
+async function writeCrop(view, before, after, token) {
+  const patch = {box: after.manual ? after.box : null, expected_crop: before};
+  if (token) patch.media_version = token;
+  if ('crop_pick' in after) patch.crop_pick = after.crop_pick;
+  await writePhoto(view, patch);
+  view.row.box = after.box;
+  view.row.manual_crop = after.manual;
+  if ('crop_pick' in patch) applySelectionChange(view, {crop_pick: patch.crop_pick});
+}
+
+async function undoSavedCrop(view) {
+  const undo = session.cropUndos[view.key];
+  if (!undo || view.undoCrop.disabled) return;
+  if (view.undoCrop.matches(':focus-visible')) view.edit.focus({preventScroll: true});
+  view.cropSaving = 'undo';
+  view.undoError = '';
+  renderPhoto(view);
+  renderCommands();
+  try {
+    await writeCrop(view, undo.after, undo.before, undo.token);
+    delete session.cropUndos[view.key];
+    // This tab changed the saved baseline. Keep the user's unsaved geometry intact.
+    const draft = cropDraft(view);
+    if (draft?.base && sameCrop(draft.base, undo.after)) draft.base = savedCrop(view.row);
+    storeSession();
+    renderPhoto(view, true);
+    announce(`已撤销 ${view.name} 的上一次方裁更改。`);
+  } catch (error) {
+    view.undoError = `无法撤销方裁。${error.message}`;
+    if (view.library === library && view.album === album) reloadPhotoPages();
+  } finally {
+    view.cropSaving = false;
+    renderPhoto(view);
+    renderCommands();
+    if ('crop_pick' in undo.before && view.library === library) void loadAlbums();
+    pruneViews();
+  }
+}
+
+async function saveCrop() {
+  if (!editor || $('save-box').disabled) return;
+  const edit = editor;
+  const {view, draft, source} = edit;
+  const before = {manual: edit.saved.manual, box: edit.saved.box};
+  const after = {manual: draft.manual, box: draft.box};
+  // Clearing the only crop also clears its selection. Creating one must not later undo a new selection.
+  if (!before.box || !after.box) {
+    before.crop_pick = Boolean(view.row.crop_pick);
+    after.crop_pick = false;
+  }
+  view.cropSaving = 'save';
+  if (!cropDraft(view)) setCropDraft(draft);
+  edit.error = '';
+  renderEditor();
+  renderPhoto(view);
+  renderCommands();
+  try {
+    await writeCrop(view, before, after, source.token);
+    session.cropUndos[view.key] = {before, after, version: source.version, token: source.token};
+    view.undoError = '';
+    delete session.crops[view.key];
+    storeSession();
+    renderPhoto(view, true);
+    announce(draft.manual ? '方裁已保存。' : '已恢复自动方裁。');
+  } catch (error) {
+    edit.error = `方裁未保存。${error.message}`;
+    if (editor !== edit) announce(edit.error, {error: true});
+    if (view.library === library && view.album === album) reloadPhotoPages();
+  } finally {
+    view.cropSaving = false;
+    renderPhoto(view);
+    if (!edit.error && editor === edit) closeEditor();
+    renderEditor();
+    renderCommands();
+    if ('crop_pick' in after && view.library === library) void loadAlbums();
+    pruneViews();
+  }
+}
+
+$('theme').value = ui?.theme() || 'auto';
+$('theme').addEventListener('change', () => ui?.setTheme($('theme').value));
+$('library').addEventListener('change', () => {
+  userLibraryVersion++;
+  changeLibrary($('library').value);
+});
+$('album').addEventListener('change', () => changeAlbum($('album').value, true));
+$('retry-status').addEventListener('click', () => loadOverview());
+$('retry-library').addEventListener('click', () => loadAlbums(true));
+$('retry-folder').addEventListener('click', () => {
+  if (!folderLoading) void browse(folderTarget || '', {defaultRoot: !folder, user: true});
+});
+$('up').addEventListener('click', () => browse(folder.parent, {user: true}));
+$('scan').addEventListener('click', () => launch('folder'));
+$('refresh').addEventListener('click', () => launch('rescan'));
+$('export').addEventListener('click', () => launch('export'));
+$('undo-visibility').addEventListener('click', () => undoVisibility?.run());
+$('dismiss-message').addEventListener('click', () => {
+  const focus = $('dismiss-message').matches(':focus-visible');
+  announce('');
+  if (focus) $(album ? 'available-label' : 'album-title').focus({preventScroll: true});
+});
+window.addEventListener('pagehide', storeSession);
+
+picker.addEventListener('toggle', () => {
+  if (picker.open && !folder && !folderLoading && !folderError) void browse('', {defaultRoot: true});
+});
+$('view-folded').addEventListener('click', () => {
+  excluded.open = true;
+  $('excluded-label').focus();
+});
+excluded.addEventListener('toggle', () => {
+  if (excluded.open && !excluded.hidden) {
+    if (foldedPane.cards.childElementCount) animateVisible(foldedPane.cards, 'region');
+    void loadPane(foldedPane, {user: true});
+  } else {
+    foldedPane.request++;
+    foldedPane.loading = foldedPane.queued = false;
+    renderPane(foldedPane);
+    pruneViews();
+  }
+});
+for (const pane of panes) {
+  pane.prev.addEventListener('click', () => loadPane(pane, {page: pane.page - 1, user: true, jump: true}));
+  pane.next.addEventListener('click', () => loadPane(pane, {page: pane.page + 1, user: true, jump: true}));
+  pane.retry.addEventListener('click', () => {
+    if (!pane.loading) void loadPane(pane, {user: true, jump: pane.target !== pane.page});
+  });
+}
+
+$('close-editor').addEventListener('click', closeEditor);
+$('edit-from-preview').addEventListener('click', beginCrop);
+$('retry-editor-image').addEventListener('click', () => loadEditorMedia(true));
+dialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  closeEditor();
+});
+editorImage.addEventListener('load', () => {
+  if (editor?.mediaURL && new URL(editor.mediaURL, location.href).href === editorImage.currentSrc) setEditorMedia('ready');
+});
+editorImage.addEventListener('error', () => {
+  if (editor?.mediaURL === editorImage.getAttribute('src')) setEditorMedia('failed');
+});
+for (const range of ranges) {
+  range.addEventListener('input', () => adjustCrop(...ranges.map(input => Number(input.value))));
+}
+cropOutline.addEventListener('pointerdown', startCropDrag);
+cropOutline.addEventListener('pointermove', moveCropDrag);
+cropOutline.addEventListener('lostpointercapture', event => {
+  if (editor?.drag?.id === event.pointerId) editor.drag = null;
+});
+cropOutline.addEventListener('keydown', cropKeys);
+$('start-box').addEventListener('click', () => {
+  setCropDraft(suggestedCrop(editor.view.row));
+  cropOutline.focus({preventScroll: true});
+});
+$('reset-box').addEventListener('click', () => {
+  setCropDraft({manual: false, box: editor.view.row.auto_box});
+  const target = $('save-box').disabled ? cropOutline : $('save-box');
+  target.focus({preventScroll: true});
+});
+$('discard-box').addEventListener('click', () => {
+  editor.saved = savedCrop(editor.view.row);
+  setCropDraft(editor.saved.box ? editor.saved : suggestedCrop(editor.view.row), false);
+  (cropOutline.hidden ? $('close-editor') : cropOutline).focus({preventScroll: true});
+});
+$('save-box').addEventListener('click', saveCrop);
+
+void loadOverview();

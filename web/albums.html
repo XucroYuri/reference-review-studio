@@ -1,16 +1,217 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>原图相册 · 训练集准备</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/albums.css"><script defer src="/albums.js"></script></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>原图相册 · Reference Review Studio</title>
+  <script src="/ui.js"></script>
+  <link rel="stylesheet" href="/ui.css">
+  <link rel="stylesheet" href="/albums.css">
+  <script defer src="/albums.js"></script>
+</head>
 <body>
-<header class="top"><div><p class="eyebrow">REFERENCE REVIEW STUDIO</p><h1>原图相册</h1></div><a class="export" href="/">返回生成图评审</a></header>
-<main class="album-desk">
-<aside class="album-sidebar"><h2>图库与相册</h2><label for="library">图库</label><select id="library"></select><label for="album">相册</label><select id="album"></select>
-<details id="picker" open><summary>选择原图文件夹</summary><p id="location"></p><div id="folders"></div><div class="folder-actions"><button id="up">上一级</button><button id="scan" disabled>扫描此目录</button></div></details>
-<div id="model" class="hint"></div><div id="jobs" aria-live="polite"></div></aside>
-<section class="album-work"><header class="album-toolbar"><div><h2 id="album-title">选择图库开始</h2><p id="album-count" class="hint"></p></div><div class="folder-actions"><button id="refresh" disabled>重扫图库</button><button id="export" disabled>导出所选</button></div></header>
-<p id="message" role="status"></p><div id="photos" class="photo-list"></div><nav id="visible-nav" class="album-nav" aria-label="可用图片分页"></nav>
-<details id="excluded" hidden><summary id="excluded-label">折叠图片</summary><div id="hidden-photos" class="photo-list"></div><nav id="hidden-nav" class="album-nav" aria-label="折叠图片分页"></nav></details></section>
-</main>
-<dialog id="editor"><div class="editor-bar"><strong id="editor-title"></strong><form method="dialog"><button>关闭 ×</button></form></div><div id="editor-frame"><img id="editor-img" alt="原图预览"><div id="crop-outline"></div></div><div id="editor-controls"><label>水平 <input id="crop-x" type="range" min="0"></label><label>垂直 <input id="crop-y" type="range" min="0"></label><label>边长 <input id="crop-side" type="range" min="16"></label><button id="save-box">保存方裁</button><button id="reset-box">恢复自动方裁</button></div><p id="editor-error" role="status"></p></dialog>
+  <header class="album-top">
+    <div class="album-top-inner">
+      <h1 class="album-sr">原图相册</h1>
+      <nav class="workspaces" aria-label="工作台">
+        <a href="/">样片评审</a>
+        <a href="/albums" aria-current="page">原图相册</a>
+      </nav>
+      <div class="album-top-actions">
+        <label class="field theme-field" for="theme">
+          <span>外观</span>
+          <select id="theme">
+            <option value="auto">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <main class="album-desk">
+    <aside class="album-sidebar" aria-labelledby="library-heading">
+      <h2 id="library-heading">图库与相册</h2>
+      <div class="album-selectors">
+        <label class="field" for="library">
+          <span>图库</span>
+          <select id="library" disabled><option value="">加载图库…</option></select>
+        </label>
+        <label class="field" for="album">
+          <span>相册</span>
+          <select id="album" disabled><option value="">加载相册…</option></select>
+        </label>
+      </div>
+      <p id="root-config" class="quiet setup-note" hidden>启动时用 <code>--album-root</code> 授权原图目录。</p>
+      <p id="model" class="quiet setup-note" hidden>启动时用 <code>--album-model</code> 指定 SCRFD 模型后即可扫描。</p>
+      <details id="picker" hidden>
+        <summary>扫描原图文件夹</summary>
+        <div class="picker-body">
+          <div class="folder-location">
+            <button id="up" type="button" class="button" aria-label="上一级文件夹" hidden>↑ 上一级</button>
+            <p id="location" class="quiet" tabindex="-1"></p>
+          </div>
+          <p id="folder-status" class="quiet" role="status"></p>
+          <button id="retry-folder" type="button" class="button" hidden>重试读取文件夹</button>
+          <div id="folders" aria-label="子文件夹"></div>
+          <button id="scan" type="button" class="button primary" disabled hidden>扫描此文件夹</button>
+        </div>
+      </details>
+    </aside>
+
+    <section class="album-work" aria-labelledby="album-title">
+      <header class="album-toolbar">
+        <div>
+          <h2 id="album-title" tabindex="-1">加载相册…</h2>
+          <p id="album-count" class="quiet" hidden></p>
+        </div>
+        <div id="work-actions" class="album-work-actions" hidden>
+          <div class="album-actions">
+            <button id="refresh" type="button" class="button" aria-describedby="scan-context" disabled>重新扫描</button>
+            <button id="export" type="button" class="button primary" aria-describedby="export-context" disabled>导出所选</button>
+          </div>
+          <p id="scan-context" class="album-sr"></p>
+          <p id="export-context" class="quiet"></p>
+        </div>
+      </header>
+      <div id="overview-error" class="album-state" hidden>
+        <p id="overview-error-text" role="status"></p>
+        <button id="retry-status" type="button" class="button">重试读取图库</button>
+      </div>
+      <div id="jobs" role="group" aria-label="扫描与导出任务" hidden></div>
+      <p id="job-announcement" class="album-sr" role="status"></p>
+      <div id="workspace-state" class="album-state">
+        <div id="workspace-skeleton" class="skeleton workspace-skeleton" aria-hidden="true"></div>
+        <p id="workspace-message" role="status">正在读取图库。</p>
+        <button id="retry-library" type="button" class="button" hidden>重试读取相册</button>
+      </div>
+
+      <section id="available" aria-labelledby="available-label" hidden>
+        <h3 id="available-label" tabindex="-1">可用图片</h3>
+        <div id="visible-state" class="album-state" hidden>
+          <div id="visible-skeleton" class="skeleton workspace-skeleton" aria-hidden="true" hidden></div>
+          <p id="visible-message" role="status"></p>
+          <button id="visible-retry" type="button" class="button" hidden>重试读取图片</button>
+          <button id="view-folded" type="button" class="button" hidden>查看折叠图片</button>
+        </div>
+        <div id="photos" class="photo-list"></div>
+        <nav id="visible-nav" class="album-nav" aria-label="可用图片分页" hidden>
+          <button id="visible-prev" type="button" class="button" aria-label="可用图片上一页" disabled>上一页</button>
+          <span id="visible-page" aria-live="polite"></span>
+          <button id="visible-next" type="button" class="button" aria-label="可用图片下一页" disabled>下一页</button>
+        </nav>
+      </section>
+      <details id="excluded" hidden>
+        <summary id="excluded-label">折叠图片</summary>
+        <div class="folded-body">
+          <div id="hidden-state" class="album-state" hidden>
+            <div id="hidden-skeleton" class="skeleton workspace-skeleton" aria-hidden="true" hidden></div>
+            <p id="hidden-message" role="status"></p>
+            <button id="hidden-retry" type="button" class="button" hidden>重试读取折叠图片</button>
+          </div>
+          <div id="hidden-photos" class="photo-list"></div>
+          <nav id="hidden-nav" class="album-nav" aria-label="折叠图片分页" hidden>
+            <button id="hidden-prev" type="button" class="button" aria-label="折叠图片上一页" disabled>上一页</button>
+            <span id="hidden-page" aria-live="polite"></span>
+            <button id="hidden-next" type="button" class="button" aria-label="折叠图片下一页" disabled>下一页</button>
+          </nav>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <div id="album-notice" class="album-notice" hidden>
+    <p id="message" role="status"></p>
+    <button id="undo-visibility" type="button" class="button" hidden>撤销</button>
+    <button id="dismiss-message" type="button" class="icon" aria-label="关闭提示"><svg aria-hidden="true"><use href="/icons.svg#x"></use></svg></button>
+  </div>
+
+  <dialog id="editor" aria-labelledby="editor-title" aria-describedby="editor-source">
+    <header class="editor-bar">
+      <div>
+        <h2 id="editor-title"></h2>
+        <p id="editor-source" class="quiet"></p>
+      </div>
+      <button id="close-editor" type="button" class="icon" aria-label="关闭预览或方裁编辑器" autofocus><svg aria-hidden="true"><use href="/icons.svg#x"></use></svg></button>
+    </header>
+    <div class="editor-stage">
+      <div id="editor-frame">
+        <img id="editor-img" alt="" draggable="false" hidden>
+        <div id="editor-media-state" class="editor-media-state">
+          <p id="editor-media-text" class="quiet" role="status"></p>
+          <button id="retry-editor-image" type="button" class="button" hidden>重试加载预览</button>
+        </div>
+        <div id="crop-outline" tabindex="0" role="group" aria-label="移动方裁框" aria-describedby="editor-help" hidden>
+          <button id="crop-handle" type="button" aria-label="缩放方裁框" aria-describedby="editor-help"></button>
+        </div>
+      </div>
+    </div>
+    <div class="editor-preview-actions">
+      <button id="edit-from-preview" type="button" class="button" hidden>调整方裁</button>
+    </div>
+    <div id="editor-controls" hidden>
+      <p id="editor-help" class="quiet">拖动方框移动，拖动右下角缩放。也可用方向键或滑杆微调。</p>
+      <div id="crop-ranges" class="crop-ranges">
+        <div class="crop-range">
+          <label for="crop-x">水平</label>
+          <output id="crop-x-value" for="crop-x" aria-live="off"></output>
+          <input id="crop-x" type="range" min="0" step="1">
+        </div>
+        <div class="crop-range">
+          <label for="crop-y">垂直</label>
+          <output id="crop-y-value" for="crop-y" aria-live="off"></output>
+          <input id="crop-y" type="range" min="0" step="1">
+        </div>
+        <div class="crop-range">
+          <label for="crop-side">边长</label>
+          <output id="crop-side-value" for="crop-side" aria-live="off"></output>
+          <input id="crop-side" type="range" min="16" step="1">
+        </div>
+      </div>
+      <p id="crop-status" class="quiet" role="status"></p>
+      <div class="album-actions editor-actions">
+        <button id="start-box" type="button" class="button" hidden>设置手动方裁</button>
+        <button id="discard-box" type="button" class="button" hidden>放弃草稿</button>
+        <button id="reset-box" type="button" class="button" hidden>恢复自动方裁</button>
+        <button id="save-box" type="button" class="button primary" disabled>保存方裁</button>
+      </div>
+    </div>
+    <p id="editor-error" class="editor-error" role="status"></p>
+  </dialog>
+
+  <template id="photo-template">
+    <article class="album-photo">
+      <header class="photo-heading">
+        <h4 class="photo-name"></h4>
+        <p class="photo-reason quiet" hidden></p>
+      </header>
+      <div class="album-pair"></div>
+      <div class="photo-pick-feedback">
+        <p class="photo-pick-status quiet" role="status"></p>
+        <button data-retry-pick type="button" class="button" hidden>重试保存选择</button>
+      </div>
+      <div class="photo-tools">
+        <button data-edit-crop type="button" class="button" hidden>调整方裁</button>
+        <button data-undo-crop type="button" class="button" hidden>撤销方裁</button>
+        <button data-photo-visibility type="button" class="button"></button>
+      </div>
+      <p class="crop-undo-feedback quiet" role="status"></p>
+      <details class="photo-note">
+        <summary>标注 <span class="note-state quiet"></span></summary>
+        <form class="note-form">
+          <label class="field">
+            <span>标注或折叠理由</span>
+            <textarea class="note-input" rows="2" maxlength="4000"></textarea>
+          </label>
+          <div class="album-actions note-actions">
+            <button data-save-note type="submit" class="button" disabled>保存标注</button>
+            <button data-discard-note type="button" class="button" hidden>放弃草稿</button>
+          </div>
+          <p class="note-feedback quiet" role="status"></p>
+        </form>
+      </details>
+    </article>
+  </template>
 </body>
 </html>

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>评审台 · 组件预览</title>
+  <link rel="icon" href="data:,">
+  <script src="/ui.js"></script>
+  <link rel="stylesheet" href="/ui.css">
+  <link rel="stylesheet" href="/design/preview.css">
+  <script defer src="/design/preview.js"></script>
+</head>
+<body>
+  <header class="preview-bar">
+    <h1>评审台 · 组件预览</h1>
+    <nav aria-label="设计文件">
+      <a class="button" href="/design/wireframes.svg">线框图</a>
+      <a class="button" href="/design/review-desk.penpot" download>下载 Penpot</a>
+      <a class="button" href="/" target="_blank" rel="noopener">新窗口体验</a>
+    </nav>
+  </header>
+  <main>
+    <form id="controls" class="preview-controls">
+      <label class="field" for="example">
+        <span>组件状态</span>
+        <select id="example">
+          <optgroup label="样片评审">
+            <option value="review">待评与图像导航</option>
+            <option value="preference">偏好 2 · 已记录并前进</option>
+            <option value="reason">偏好 2 · 补充原因</option>
+            <option value="dimensions">维度评分</option>
+            <option value="details">详情</option>
+            <option value="queue">队列</option>
+            <option value="settings">筛选与设置</option>
+            <option value="empty">空筛选</option>
+          </optgroup>
+          <optgroup label="原图相册">
+            <option value="album">原图和方裁</option>
+            <option value="picks">选用方裁与原图</option>
+            <option value="folded">已折叠 · 可撤销</option>
+            <option value="crop">手动方裁 · 移动与缩放</option>
+          </optgroup>
+        </select>
+      </label>
+      <label class="field" for="theme">
+        <span>外观</span>
+        <select id="theme">
+          <option value="auto">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
+      <label class="field" for="viewport">
+        <span>视口宽度</span>
+        <select id="viewport">
+          <option value="desktop">随窗口</option>
+          <option value="phone">390 像素</option>
+        </select>
+      </label>
+      <button class="button" type="submit">重播状态</button>
+      <p id="state-status" role="status"></p>
+    </form>
+    <div class="preview-viewport">
+      <iframe id="viewer" title="合成肖像评审台"></iframe>
+    </div>
+  </main>
+</body>
+</html>

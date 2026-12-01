@@ -3,8 +3,13 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import sys
 
 from PIL import Image
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from tools.infer_framing import APPLICABILITY, classify
 
 
 def linked_nodes(graph, key):
@@ -47,6 +52,10 @@ def describe(file, output_root, input_root):
                     refs.append(dict(image=str(ref), label=f'输入参考 {len(refs)+1}'))
     result = dict(title=file.stem, image=str(file), prompt=prompts[0] if len(prompts) == 1 else '', references=refs,
                   image_sha256=sha256(image_bytes).hexdigest())
+    framing = classify(result['prompt']) if result['prompt'] else None
+    if framing:
+        result['framing'] = framing
+        result['applicability'] = APPLICABILITY[framing].copy()
     if raw_prompt:
         result['workflow_sha256'] = sha256(raw_prompt.encode('utf-8')).hexdigest()
     models = sorted({value for node in (graph.values() if graph else [])

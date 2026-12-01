@@ -16,15 +16,15 @@ Open [http://127.0.0.1:8765/albums](http://127.0.0.1:8765/albums). Only director
 ## Workflow
 
 1. Choose a library root and descend to a folder. The library name is derived from the path, so re-scanning the same folder resumes the same index.
-2. Start the scan. Status persists in `albums.sqlite3`: discovery, per-photo face detection, square-crop computation, then ready. An interrupted service marks the job as interrupted and the scan can be restarted. Re-scans only reprocess files whose modification time or size changed.
-3. Each album opens one page of twelve items. Every item shows a square chest-and-above crop beside the full image. Leave a side unselected, select only the crop, select only the original, or select both.
+2. Start the scan. Status persists in `albums.sqlite3`: discovery, per-photo face detection, square-crop computation, then ready. An interrupted service marks the job as interrupted and the scan can be restarted. Incremental scans reuse unchanged files. A replaced photo requires a new selection.
+3. Each album opens one page of twelve items. Each card shows a square portrait crop and the original. Leave a side unselected, select only the crop, select only the original, or select both.
 4. Cards with no usable face, multiple faces, a clipped head, low sharpness, or anomalous landmarks are folded by default. Expand the folded section, or move any card between the two sections, to override the automatic decision. Notes and fold reasons are stored per photo.
-5. Adjust the crop with the four-sided editor. The default crop is a square sized to twice the face width and positioned with head room above the brow. Edited coordinates stay in original-image space.
-6. Export builds `training-exports/dataset-<job>/` with `crop/` (square PNG), `original/` (untouched copies), and `manifest.jsonl` recording source path, album, crop box, note and output paths. Export aborts if a source changed after the scan.
+5. Open the preview or choose Adjust crop. Move the crop directly, resize it with the corner handle, or use the arrow keys and labeled sliders. The current tab keeps the draft across navigation and reload. The default crop is a square sized to twice the face width and positioned with head room above the brow. Edited coordinates stay in original-image space.
+6. Export shows the library-wide counts for photos, crops, originals and selected folded photos. It builds `training-exports/dataset-<job>/` with `crop/` (square PNG), `original/` (untouched copies), and `manifest.jsonl` recording source path, album, crop box, note and output paths. Export aborts if a source changed after the scan.
 
 ## Performance
 
-The index is SQLite with WAL. Previews are generated on demand, cached in a bounded in-memory LRU, and served as small JPEGs; the original full frame is only requested when the comparison slot is visible. Only the active album page is fetched, images use lazy loading and `content-visibility`, and the folded section is not queried until expanded. The scan processes bounded batches so status updates and browsing stay responsive on large libraries.
+The index is SQLite with WAL. Previews are generated on demand, cached in a bounded in-memory LRU, and served as small JPEGs; larger previews load when opened. Only the active album page is fetched, images load lazily, and the folded section is queried when expanded. Polling updates existing photo cards in place, preserving focus, drafts and image previews. The scan processes bounded batches so status updates and browsing stay responsive on large libraries.
 
 ## Extend with your own checks
 

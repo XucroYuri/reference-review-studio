@@ -5,10 +5,13 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import app
 from examples.make_demo import picture
+from tools import build_dataset as builder
 from tools.build_dataset import build, caption_for, dhash, dedupe, hamming, measure
+from tools.verify_dataset import verify
 
 
 def texture(path, seed):
@@ -103,6 +106,23 @@ class DatasetTests(unittest.TestCase):
                       include_original=True, role='from_album', caption_template='{album} · {kind}'),
             split=dict(val_fraction=0.0, seed='test'),
             dedupe=dict(enabled=True, near_duplicate_hamming=6))
+
+    def test_force_preserves_rejected_images_and_references_inside_output(self):
+        output = self.root / 'existing-output'
+        output.mkdir()
+        image = output / 'rejected.png'
+        reference = output / 'reference.png'
+        picture(image, 0, False, (10, 20, 30))
+        picture(reference, 1, False, (50, 60, 70))
+        data = json.loads((self.project / 'project.json').read_text())
+        data['items'].append(dict(id='rejected', image=str(image), references=[dict(image=str(reference))]))
+        (self.project / 'project.json').write_text(json.dumps(data))
+        spec = copy.deepcopy(self.spec)
+        spec['out'] = str(output)
+        with self.assertRaisesRegex(ValueError, '输出目录包含数据集输入'):
+            build(spec, force=True)
+        self.assertTrue(image.is_file())
+        self.assertTrue(reference.is_file())
 
     def test_build_filters_dedupes_and_writes_manifest(self):
         result = build(copy.deepcopy(self.spec))
@@ -243,6 +263,74 @@ class DatasetTests(unittest.TestCase):
         spec['generated']['min_scores'] = {'artifacts': 99}
         with self.assertRaises(ValueError):
             build(spec)
+
+    def test_force_preflights_manifest_selected_assets_and_output_hashes(self):
+        out = Path(build(self.spec)['out'])
+        prior = (out / 'manifest.jsonl').read_bytes()
+        manifest = self.export / 'manifest.jsonl'
+        records = [json.loads(line) for line in manifest.read_text(encoding='utf-8').splitlines()]
+        original = self.export / records[0]['output_original']
+        with mock.patch.object(builder, 'write_dataset') as writer:
+            missing = copy.deepcopy(self.spec)
+            missing['real']['manifests'].append(str(self.export / 'missing.jsonl'))
+            with self.assertRaisesRegex(ValueError, 'missing.jsonl'):
+                build(missing, force=True)
+            original.unlink()
+            with self.assertRaisesRegex(ValueError, records[0]['output_original']):
+                build(self.spec, force=True)
+            records[0]['output_crop_sha256'] = '0' * 64
+            manifest.write_text(''.join(json.dumps(row) + '\n' for row in records), encoding='utf-8')
+            crops = copy.deepcopy(self.spec)
+            crops['real']['include_original'] = False
+            with self.assertRaisesRegex(ValueError, 'sha256.*不匹配'):
+                build(crops, force=True)
+            writer.assert_not_called()
+        records[0]['output_crop_sha256'] = builder.digest(self.export / records[0]['output_crop']).upper()
+        manifest.write_text(''.join(json.dumps(row) + '\n' for row in records), encoding='utf-8')
+        self.assertEqual(build(crops, dry_run=True)['by_source']['real'], 2)
+        self.assertEqual((out / 'manifest.jsonl').read_bytes(), prior)
+
+    def test_failed_stage_verification_or_rename_preserves_old_output(self):
+        out = Path(build(self.spec)['out'])
+        marker = out / 'old-output'
+        marker.write_text('kept', encoding='utf-8')
+
+        def verify_damaged_stage(stage, *, strict):
+            self.assertTrue(marker.is_file())
+            (stage / 'skipped.jsonl').unlink()
+            return verify(stage, strict=strict)
+
+        with mock.patch.object(builder, 'verify', side_effect=verify_damaged_stage):
+            with self.assertRaisesRegex(ValueError, 'skipped.jsonl'):
+                build(self.spec, force=True)
+        self.assertTrue(marker.is_file())
+
+        rename = Path.rename
+
+        def fail_publish(path, target):
+            if target == out and '.partial-' in path.parent.name:
+                raise OSError('simulated failure to publish')
+            return rename(path, target)
+
+        with mock.patch.object(Path, 'rename', fail_publish):
+            with self.assertRaisesRegex(OSError, 'simulated failure to publish'):
+                build(self.spec, force=True)
+        self.assertEqual(marker.read_text(encoding='utf-8'), 'kept')
+        self.assertEqual(list(out.parent.glob(f'.{out.name}.*')), [])
+
+    def test_dry_run_matches_build_when_dedupe_is_disabled(self):
+        spec = copy.deepcopy(self.spec)
+        spec['out'] = str(self.root / 'absent' / 'dataset')
+        spec['dedupe']['enabled'] = False
+        preview = build(spec, dry_run=True)
+        self.assertTrue(preview['dry_run'])
+        self.assertFalse(Path(spec['out']).parent.exists())
+        self.assertEqual(preview['by_source'], {'generated': 3, 'real': 3})
+        self.assertNotIn('exact_duplicate', preview['skipped'])
+        result = build(spec)
+        self.assertEqual(result['counts'], preview['counts'])
+        self.assertEqual(result['skipped'], preview['skipped'])
+        self.assertEqual(verify(result['out'], strict=True)['errors'], [])
 
     def test_unreadable_files_are_reported(self):
         if app.Image is None:

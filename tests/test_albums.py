@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import app
 from albums import Albums, REASONS, square_crop
@@ -63,6 +64,28 @@ class CropTests(unittest.TestCase):
                      json.dumps([40, 40, 160]), *picks))
         return albums, gallery, library
 
+    def test_export_scope_and_crop_source_revision(self):
+        albums, _, library = self.make_albums()
+        row = albums.page(library, 'albumA', 0, False)['items'][0]
+        version = row['media_version']
+        self.assertEqual(row['auto_box'], row['box'])
+        self.assertFalse(row['manual_crop'])
+        albums.choose(dict(id=row['id'], visibility='hide', box=[10, 10, 120], media_version=version))
+        folded = albums.page(library, 'albumA', 0, True)['items'][0]
+        self.assertTrue(folded['manual_crop'])
+        self.assertEqual(folded['auto_box'], [40, 40, 160])
+        self.assertEqual(folded['box'], [10, 10, 120])
+        with self.assertRaisesRegex(FileNotFoundError, '方裁已变化'):
+            albums.preview(row['id'], 'crop', requested_version=version, requested_box=[40, 40, 160])
+        self.assertTrue(albums.preview(row['id'], 'crop', requested_version=version, requested_box=[10, 10, 120]))
+        totals = albums.album_list(library)[0]
+        self.assertEqual((totals['picked'], totals['crop_picked'], totals['full_picked'], totals['folded_picked']), (2, 2, 1, 1))
+        with self.assertRaisesRegex(ValueError, '其他页面更新'):
+            albums.choose(dict(id=row['id'], box=[5, 5, 120], media_version=version,
+                               expected_crop=dict(manual=False, box=[40, 40, 160])))
+        with self.assertRaisesRegex(ValueError, '原图已更新'):
+            albums.choose(dict(id=row['id'], box=[0, 0, 20], media_version='stale'))
+
     def test_export_manifest_carries_hashes_and_summary(self):
         if app.Image is None:
             self.skipTest('Pillow is not installed')
@@ -89,6 +112,48 @@ class CropTests(unittest.TestCase):
         self.assertEqual(summary['crops'], 2)
         self.assertEqual(summary['originals'], 1)
         self.assertEqual(summary['schema'], 2)
+
+    def test_export_does_not_publish_when_selection_changes_during_copy(self):
+        if app.Image is None:
+            self.skipTest('Pillow is not installed')
+        albums, gallery, library = self.make_albums()
+        from PIL import Image
+        original_open = Image.open
+        changed = False
+        def edit_during_copy(*args, **kwargs):
+            nonlocal changed
+            if not changed:
+                changed = True
+                row = albums.page(library, 'albumA', 0, False)['items'][0]
+                albums.choose(dict(id=row['id'], box=[10, 10, 120]))
+            return original_open(*args, **kwargs)
+        with patch.object(Image, 'open', side_effect=edit_during_copy):
+            with self.assertRaisesRegex(ValueError, '导出期间选择或方裁发生变化'):
+                albums.export('job-race', library, gallery)
+        self.assertFalse((albums.export_root / 'dataset-job-race').exists())
+        self.assertFalse((albums.export_root / '.partial-job-race').exists())
+
+    def test_export_rejects_same_metadata_content_replacement(self):
+        if app.Image is None:
+            self.skipTest('Pillow is not installed')
+        albums, gallery, library = self.make_albums()
+        from PIL import Image
+        original_open = Image.open
+        changed = False
+        def replace_during_copy(*args, **kwargs):
+            nonlocal changed
+            if not changed:
+                changed = True
+                path = gallery / 'other.png'
+                stat = path.stat()
+                data = path.read_bytes()
+                path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+                os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            return original_open(*args, **kwargs)
+        with patch.object(Image, 'open', side_effect=replace_during_copy):
+            with self.assertRaisesRegex(ValueError, '导出期间原图发生变化'):
+                albums.export('job-content-race', library, gallery)
+        self.assertFalse((albums.export_root / 'dataset-job-content-race').exists())
 
     def test_export_aborts_when_a_source_changed(self):
         if app.Image is None:
