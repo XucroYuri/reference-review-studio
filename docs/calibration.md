@@ -4,7 +4,7 @@ Automatic scores are engineering heuristics: text contrasts, embedding bins and 
 
 ## What it measures
 
-1. **Pairs** — every human star rating that was saved while an automatic score was on screen. The tool reads the evidence snapshot stored in `changes`, so a later re-score does not silently mix revisions.
+1. **Pairs** — every human star rating that was saved while an automatic score was on screen. The tool compares independent human ratings with the evidence snapshot stored in `changes`. It skips system defaults and explicit adoption of an AI suggestion.
 2. **Ordinary agreement** — exact matches and matches within one star.
 3. **Error direction** — mean `human - ai` and mean absolute error. A positive mean means the model is too harsh; a negative mean means it is too generous.
 4. **Quadratic weighted kappa** — chance-corrected agreement on the 0–5 ordinal scale. Use it to compare dimensions and batches, not as a single quality verdict.

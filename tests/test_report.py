@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 
+from tools.build_dataset import generated
 from tools.project_report import report, text
 
 
@@ -59,17 +60,30 @@ class ReportTests(unittest.TestCase):
         result = report(self.root)
         self.assertEqual(result['judged'], 0)
         self.assertTrue(any('还没有任何整体判断' in warning for warning in result['warnings']))
+        self.assertIn('还没有独立人工与 AI 星级的配对，暂不能校准 AI', result['warnings'])
 
     def test_aesthetic_dislike_is_reported_outside_similarity_dimensions(self):
         with sqlite3.connect(self.root / 'reviews.sqlite3') as conn:
             conn.execute("INSERT OR REPLACE INTO ratings(item,dimension,score,note,state,reviewer) "
                          "VALUES('a','aesthetic',0,'显老','rated','小林')")
         result = report(self.root)
+        self.assertEqual(result['gate']['pass_gate'], 0)
         self.assertEqual(result['aesthetic']['total'], 1)
         self.assertEqual(result['aesthetic']['reasons'], {'显老': 1})
         self.assertNotIn('aesthetic', result['dimension_rated'])
         self.assertEqual(result['aesthetic']['items'][0]['id'], 'a')
         self.assertIn('审美不喜欢：1 条', text(result))
+
+    def test_pending_and_na_floors_share_dataset_exclusions(self):
+        self.assertTrue(report(self.root)['gate']['advisory'])
+        self.assertEqual(report(self.root)['gate']['pass_gate'], 1)
+        for state in ('pending', 'not_applicable', 'rated'):
+            with self.subTest(state=state), sqlite3.connect(self.root / 'reviews.sqlite3') as conn:
+                conn.execute("UPDATE ratings SET state=?,score=NULL WHERE item='a' AND dimension='artifacts'", (state,))
+            self.assertEqual(report(self.root)['gate']['pass_gate'], 0)
+            skipped = []
+            self.assertEqual(generated(self.root, {'min_scores': {'artifacts': 3}}, skipped), [])
+            self.assertEqual(skipped[0]['reason'], 'missing_score:artifacts')
 
     def test_system_defaults_are_visible_and_not_used_for_calibration(self):
         with sqlite3.connect(self.root / 'reviews.sqlite3') as conn:

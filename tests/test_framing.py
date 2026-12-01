@@ -29,6 +29,7 @@ class FramingTests(unittest.TestCase):
 
     def test_contradictory_prompt_stays_unknown(self):
         self.assertIsNone(classify('胸部以上近景，同时腰部以上中景。'))
+        self.assertIsNone(classify('A face close-up. The reference is full-body.'))
 
     def test_annotate_writes_applicability_and_reports_conflicts(self):
         tmp = tempfile.TemporaryDirectory()

@@ -6,12 +6,12 @@ from pathlib import Path
 FRAMING = {
     # Camera language only. Clothing words such as 膝上长度 must not classify a shot.
     'full': ['用全身取景', '全身取景', '全身远景', '远景全身', '头顶到双鞋', '头顶、双手和双鞋',
-             '完整拍进头顶', '从头到脚', '全身像', '头和鞋完整', 'full body'],
+             '完整拍进头顶', '从头到脚', '全身像', '头和鞋完整', 'full body', 'full-body', 'head to toe'],
     'close': ['面部特写', '脸部特写', '头部特写', '头肩特写', '头肩近景', '完整头顶至下颌',
-              '完整头顶至下巴', '近距离脸部肖像', '极近人像'],
+              '完整头顶至下巴', '近距离脸部肖像', '极近人像', 'head and shoulders', 'head-and-shoulders', 'face close-up'],
     'chest': ['胸部以上', '胸上', '上胸', '中近景到胸部', '胸部中近景', '肩部以上', '肩线下方',
-              '肩部和衣领可见', '胸像', '半身像', '半身'],
-    'waist': ['腰部以上', '髋骨', '裤腰', '膝下', '七分身', '大腿中段', '至大腿', '大腿以上'],
+              '肩部和衣领可见', '胸像', '半身像', '半身', 'chest-up', 'chest up'],
+    'waist': ['腰部以上', '髋骨', '裤腰', '膝下', '七分身', '大腿中段', '至大腿', '大腿以上', 'waist-up', 'waist up'],
 }
 # Dimensions that a crop cannot support. Face, expression, wardrobe, framing, scene,
 # artifacts and prompt are always reviewable; they stay unset.
@@ -25,10 +25,8 @@ APPLICABILITY = {
 
 def classify(prompt, title=''):
     """Return one framing category, or None when the prompt is silent or contradictory."""
-    text = f'{prompt or ""}\n{title or ""}'
+    text = f'{prompt or ""}\n{title or ""}'.lower()
     hits = [name for name, words in FRAMING.items() if any(word in text for word in words)]
-    if 'full' in hits:
-        return 'full'
     return hits[0] if len(hits) == 1 else None
 
 

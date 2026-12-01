@@ -4,6 +4,11 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import statistics
+import sys
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from tools.review_history import annotate_legacy_undo
 
 K = 6  # ordinal categories 0..5
 LIKENESS_THRESHOLDS = range(1, K)
@@ -25,19 +30,42 @@ def weighted_kappa(matrix):
     return round(1 - observed / expected, 4) if expected > 1e-12 else None
 
 
+def rating_source(row, fallback=None):
+    """Older desks identified autofill and explicit adoption through reviewer and note."""
+    if row.get('source') in ('human', 'system', 'adopted_ai'):
+        return row['source']
+    note = row.get('note') or ''
+    if row.get('reviewer') == '系统' or note == '系统默认 · AI 建议':
+        return 'system'
+    if isinstance(note, str) and note.startswith('采用 AI 建议'):
+        return 'adopted_ai'
+    return rating_source(fallback) if fallback else 'human'
+
+
+def latest_decisions(changes, key, current):
+    history = [dict(row) for row in changes]
+    annotate_legacy_undo(history, current)
+    latest = {key(change): change for change in history
+              if not change.get('undone_by') and not change.get('undo_of')}
+    return {identity: change for identity, change in latest.items() if not change.get('legacy_ambiguous')}
+
+
 def pairs_for(export):
-    """Last evidence snapshot per (item, dimension) plus the current human star."""
-    evidence = {}
-    for change in export.get('changes', []):
-        evidence[(change['item'], change['dimension'])] = change.get('automatic')
+    """Pair independent current human stars with evidence recorded at that decision."""
+    human = export.get('human', {})
+    latest = latest_decisions(export.get('changes', []), lambda row: (row['item'], row['dimension']), human)
     paired = defaultdict(list)
-    for item, rows in export.get('human', {}).items():
+    for item, rows in human.items():
         for dimension, row in rows.items():
-            if dimension in export.get('dimensions', {}) and row.get('state') == 'rated':
-                automatic = evidence.get((item, dimension))
-                score = automatic.get('score') if isinstance(automatic, dict) else None
-                if type(score) is int and 0 <= score < K and type(row.get('score')) is int:
-                    paired[dimension].append((item, score, row['score'], automatic.get('method', '')))
+            change = latest.get((item, dimension), {})
+            if (dimension not in export.get('dimensions', {}) or row.get('state') != 'rated'
+                    or rating_source(row, change) != 'human'):
+                continue
+            automatic = change.get('automatic')
+            score = automatic.get('score') if isinstance(automatic, dict) else None
+            star = row.get('score')
+            if type(score) is int and 0 <= score < K and type(star) is int and 0 <= star < K:
+                paired[dimension].append((item, score, star, automatic.get('method', '')))
     return paired
 
 
@@ -72,12 +100,14 @@ def dimension_report(dimension, label, rows, min_pairs):
 
 
 def likeness_report(export, min_pairs):
-    latest = {change['item']: change.get('automatic') for change in export.get('likeness_changes', [])}
+    current = {item: {'likeness': row} for item, row in export.get('likeness', {}).items()}
+    latest = latest_decisions(export.get('likeness_changes', []), lambda row: row['item'], current)
     rows = []
     for item, decision in export.get('likeness', {}).items():
-        if decision.get('decision') not in ('yes', 'no'):
+        change = latest.get(item, {})
+        if decision.get('decision') not in ('yes', 'no') or rating_source(decision, change) != 'human':
             continue
-        automatic = latest.get(item)
+        automatic = change.get('automatic')
         face = automatic.get('face') if isinstance(automatic, dict) else None
         score = face.get('score') if isinstance(face, dict) else None
         if type(score) is int and 0 <= score < K:

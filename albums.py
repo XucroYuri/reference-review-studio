@@ -117,7 +117,8 @@ class Albums:
             libraries = [dict(r) for r in c.execute('SELECT id,name FROM libraries ORDER BY name')]
             jobs = [dict(r) for r in c.execute('''SELECT id,library,kind,state,done,total,detail FROM jobs
                 WHERE rowid IN (SELECT MAX(rowid) FROM jobs GROUP BY library,kind) ORDER BY rowid DESC''')]
-        return dict(libraries=libraries, jobs=jobs, model_ready=bool(self.model and self.model.is_file()))
+        return dict(libraries=libraries, jobs=jobs, roots_count=len(self.roots),
+                    model_ready=bool(self.model and self.model.is_file()))
 
     def launch(self, kind, library, library_id=None, **options):
         with self.lock, self.connect() as conn:
@@ -174,7 +175,8 @@ class Albums:
                     ON CONFLICT(library,relative) DO UPDATE SET token=excluded.token,modified=excluded.modified,size=excluded.size,
                     indexed=CASE WHEN photos.modified=excluded.modified AND photos.size=excluded.size AND NOT ? THEN photos.indexed ELSE 0 END,
                     override_box=CASE WHEN photos.modified=excluded.modified AND photos.size=excluded.size THEN photos.override_box ELSE NULL END,
-                    crop_pick=CASE WHEN photos.modified=excluded.modified AND photos.size=excluded.size THEN photos.crop_pick ELSE 0 END''',
+                    crop_pick=CASE WHEN photos.modified=excluded.modified AND photos.size=excluded.size THEN photos.crop_pick ELSE 0 END,
+                    full_pick=CASE WHEN photos.modified=excluded.modified AND photos.size=excluded.size THEN photos.full_pick ELSE 0 END''',
                     [(*row, refresh) for row in rows])
         def fail_walk(exc):
             raise exc
@@ -225,7 +227,10 @@ class Albums:
     def album_list(self, library):
         with self.connect() as conn:
             return [dict(r) for r in conn.execute('''SELECT album,COUNT(*) total,SUM(indexed) ready,
-                 SUM((crop_pick OR full_pick) AND indexed) picked FROM photos
+                 SUM((crop_pick OR full_pick) AND indexed) picked,
+                 SUM(crop_pick AND indexed) crop_picked, SUM(full_pick AND indexed) full_picked,
+                 SUM((crop_pick OR full_pick) AND indexed AND
+                     (visibility='hide' OR (visibility='auto' AND reason<>''))) folded_picked FROM photos
                  WHERE library=? AND token IS NOT NULL GROUP BY album ORDER BY album COLLATE NOCASE''',(library,))]
 
     def page(self, library, album, page, hidden):
@@ -234,12 +239,15 @@ class Albums:
         args = (library,album)
         with self.connect() as conn:
             counts = [conn.execute('SELECT COUNT(*) '+base+c,args).fetchone()[0] for c in ('NOT '+clause,clause)]
-            rows = conn.execute('SELECT id,relative,width,height,box,override_box,reason,sharpness,visibility,crop_pick,full_pick,note '+base+
+            rows = conn.execute('SELECT id,relative,width,height,box,override_box,reason,sharpness,visibility,crop_pick,full_pick,note,modified,size '+base+
                                 (clause if hidden else 'NOT '+clause)+' ORDER BY relative COLLATE NOCASE LIMIT 12 OFFSET ?',(*args,page*12))
             results = [dict(r) for r in rows]
         for row in results:
-            row['box']=json.loads(row['override_box'] or row['box'] or 'null')
-            row.pop('override_box')
+            row['auto_box'] = json.loads(row['box'] or 'null')
+            override = row.pop('override_box')
+            row['manual_crop'] = override is not None
+            row['box'] = json.loads(override) if override else row['auto_box']
+            row['media_version'] = f"{row.pop('modified'):x}-{row.pop('size'):x}"
             row['reason_label']=REASONS.get(row['reason'],'')
         return dict(items=results,visible=counts[0],hidden=counts[1],page_size=12)
 
@@ -258,8 +266,18 @@ class Albums:
                                (data['id'],)).fetchone()
             if not row:
                 raise ValueError('图片尚未完成预处理')
-            if not row['width']:
-                raise ValueError('无法读取的图片不能纳入训练集')
+            version = f"{row['modified']:x}-{row['size']:x}"
+            if 'media_version' in data and data['media_version'] != version:
+                raise ValueError('原图已更新，请重新打开这张照片')
+            if 'expected_crop' in data:
+                expected = data['expected_crop']
+                if not isinstance(expected, dict) or type(expected.get('manual')) is not bool or 'box' not in expected:
+                    raise ValueError('方裁状态无效，请重新打开照片')
+                current = json.loads(row['override_box'] or row['box'] or 'null')
+                if (expected['manual'] != bool(row['override_box']) or expected['box'] != current
+                        or ('crop_pick' in expected and (type(expected['crop_pick']) is not bool
+                                                         or expected['crop_pick'] != bool(row['crop_pick'])))):
+                    raise ValueError('方裁或选择已在其他页面更新，请重新打开照片')
             note=data.get('note',row['note'])
             vis=data.get('visibility',row['visibility'])
             crop=data.get('crop_pick',bool(row['crop_pick']))
@@ -267,6 +285,8 @@ class Albums:
             box=data.get('box',json.loads(row['override_box'] or 'null'))
             if type(crop) is not bool or type(full) is not bool or not isinstance(note,str) or len(note)>4000 or vis not in ('auto','show','hide'):
                 raise ValueError('无效标注')
+            if not row['width'] and (crop or full or box is not None):
+                raise ValueError('无法读取的图片不能纳入训练集')
             if box is not None:
                 if not isinstance(box,list) or len(box)!=3 or any(type(v) is not int for v in box):
                     raise ValueError('方裁需要整数 x、y 和边长')
@@ -278,7 +298,7 @@ class Albums:
             conn.execute('UPDATE photos SET override_box=?,visibility=?,crop_pick=?,full_pick=?,note=? WHERE id=?',
                              (json.dumps(box) if box is not None else None,vis,crop,full,note,row['id']))
 
-    def preview(self, key, mode):
+    def preview(self, key, mode, requested_version=None, requested_box=None):
         row = self.row(key)
         path = self.file_in(self.allowed(row['path']),row['relative'])
         stat = path.stat()
@@ -287,6 +307,10 @@ class Albums:
             raise FileNotFoundError(mode)
         if stat.st_mtime_ns != row['modified'] or stat.st_size != row['size']:
             raise FileNotFoundError('源图已变化，请重新扫描')
+        if requested_version is not None and requested_version != f"{row['modified']:x}-{row['size']:x}":
+            raise FileNotFoundError('源图版本已变化，请刷新')
+        if requested_box is not None and (mode != 'crop' or requested_box != box):
+            raise FileNotFoundError('方裁已变化，请刷新')
         with self.preview_limit:
             return preview_jpeg(path,stat.st_mtime_ns,stat.st_size,tuple(box) if mode=='crop' else (),
                                 row['width'],row['height'],1400 if mode=='detail' else 520)
@@ -302,7 +326,7 @@ class Albums:
             rows = conn.execute('''SELECT * FROM photos WHERE library=? AND token IS NOT NULL AND indexed=1
                                  AND (crop_pick OR full_pick) ORDER BY relative''',(library,)).fetchall()
         if not rows:
-            raise ValueError('请先勾选训练图片')
+            raise ValueError('请先选择要导出的原图或方裁')
         self.export_root.mkdir(exist_ok=True)
         stage = self.export_root/f'.partial-{job}'
         stage.mkdir()
@@ -316,10 +340,12 @@ class Albums:
                     stat = path.stat()
                     if stat.st_mtime_ns!=row['modified'] or stat.st_size!=row['size']:
                         raise ValueError(f'源图已变化，请重新扫描：{row["relative"]}')
-                    box=json.loads(row['override_box'] or row['box'])
+                    original = path.read_bytes()
+                    source_hash = sha256(original).hexdigest()
+                    box=json.loads(row['override_box'] or row['box'] or 'null')
                     prefix=f'{index:05d}'
                     record=dict(schema=2, source=row['relative'], album=row['album'], crop=box, note=row['note'],
-                        source_bytes=stat.st_size, source_sha256=digest(path),
+                        source_bytes=len(original), source_sha256=source_hash,
                         width=row['width'], height=row['height'], reason=row['reason'], sharpness=row['sharpness'],
                         override=bool(row['override_box']),
                         output_crop=None, output_crop_sha256=None,
@@ -327,30 +353,55 @@ class Albums:
                     if row['crop_pick']:
                         x,y,side=box
                         crop_path=stage/'crop'/f'{prefix}.png'
-                        with Image.open(path) as source:
+                        with Image.open(BytesIO(original)) as source:
                             ImageOps.exif_transpose(source).crop((x,y,x+side,y+side)).convert('RGB').save(crop_path)
                         record['output_crop']=f'crop/{prefix}.png'
                         record['output_crop_sha256']=digest(crop_path)
                     if row['full_pick']:
                         original_path=stage/'original'/f'{prefix}{path.suffix.lower()}'
-                        shutil.copy2(path,original_path)
+                        original_path.write_bytes(original)
+                        shutil.copystat(path, original_path)
                         record['output_original']=f'original/{prefix}{path.suffix.lower()}'
                         record['output_original_sha256']=digest(original_path)
+                        if record['output_original_sha256'] != record['source_sha256']:
+                            raise ValueError(f'复制时原图发生变化，请重新扫描：{row["relative"]}')
+                    after = path.stat()
+                    if (after.st_mtime_ns, after.st_size) != (row['modified'], row['size']):
+                        raise ValueError(f'导出时原图发生变化，请重新扫描：{row["relative"]}')
                     stream.write(json.dumps(record,ensure_ascii=False)+'\n')
                     if index%12==0:
                         self.progress(job,'exporting',index,len(rows))
             destination=self.export_root/f'dataset-{job}'
-            stage.rename(destination)
-            written=[json.loads(line) for line in (destination/'manifest.jsonl').read_text(encoding='utf-8').splitlines() if line]
-            if len(written)!=len(rows) or any(not (destination/p).is_file()
+            written=[json.loads(line) for line in (stage/'manifest.jsonl').read_text(encoding='utf-8').splitlines() if line]
+            if len(written)!=len(rows) or any(not (stage/p).is_file()
                     for record in written for p in (record['output_crop'],record['output_original']) if p):
                 raise ValueError('导出清单校验失败，请重试')
             summary=dict(schema=2, job=job, library=library, root=str(root), created=datetime.now(timezone.utc).isoformat(timespec='seconds'),
                 selected=len(rows), crops=sum(1 for r in written if r['output_crop']),
                 originals=sum(1 for r in written if r['output_original']))
-            (destination/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+            (stage/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+            # Hashing large originals should not hold the write lock while the user works.
+            for row, record in zip(rows, written):
+                source_path = self.file_in(root, row['relative'])
+                if digest(source_path) != record['source_sha256']:
+                    raise ValueError(f'导出期间原图发生变化，请重新扫描：{row["relative"]}')
+            # Publish only the exact selection and annotations that the export used.
+            with self.connect() as conn:
+                conn.execute('BEGIN IMMEDIATE')
+                current = conn.execute('''SELECT * FROM photos WHERE library=? AND token IS NOT NULL AND indexed=1
+                                         AND (crop_pick OR full_pick) ORDER BY relative''', (library,)).fetchall()
+                fields = ('id', 'relative', 'album', 'modified', 'size', 'width', 'height', 'box',
+                          'override_box', 'crop_pick', 'full_pick', 'note', 'reason', 'sharpness')
+                if ([tuple(row[key] for key in fields) for row in current]
+                        != [tuple(row[key] for key in fields) for row in rows]):
+                    raise ValueError('导出期间选择或方裁发生变化，请重新导出')
+                for row in current:
+                    stat = self.file_in(root, row['relative']).stat()
+                    if (stat.st_mtime_ns, stat.st_size) != (row['modified'], row['size']):
+                        raise ValueError(f'导出期间原图发生变化，请重新扫描：{row["relative"]}')
+                stage.rename(destination)
         except Exception:
-            # Keep the partial directory off the published export path for diagnosis.
+            shutil.rmtree(stage, ignore_errors=True)
             raise
         self.progress(job,'ready',len(rows),len(rows),str(destination))
 

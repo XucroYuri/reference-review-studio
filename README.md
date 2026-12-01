@@ -8,11 +8,14 @@ Requires Python 3.10+. The review server and synthetic demo use the standard lib
 
 ```sh
 # From your cloned reference-review-studio checkout:
-python3 examples/make_demo.py .local/demo
-python3 app.py --project .local/demo
+python3 app.py
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The synthetic fixture includes one example AI score. The desk is keyboard-first: `1`–`5` records the five-level preference and auto-advances; level 2 opens an optional reason strip (`1` 显老, `2` 表情改变, `3` 皱纹/肤质, `4` 妆造/风格, `5` 其他, `Enter`/`Space` 只记录, `Esc` 取消), `←`/`→` move between samples, `D` opens dimensions (`0`–`5`, `X` N/A, `A` adopt AI), `I` details, `Q` queue, `,` filters/settings, `⌘K`/`Ctrl+K` command palette, `U` undo. Writes stay queued per item/dimension rather than dropped, and the queue uses bounded JPEG thumbnails while the comparison keeps full resolution. Local ratings are saved to `reviews.sqlite3` inside the chosen project. `导出复核记录` downloads JSON including AI evidence, latest human scores, and rating history. The server binds to loopback; use a local browser.
+With no arguments the desk opens the current project or `.local/review`, then falls back to a reusable synthetic project in `.local/demo`. To choose another project, pass `--project PATH`.
+
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765). Compare the images and press `1`–`5` to record a preference. Every level saves immediately. After level 2, select **补充原因** to add a reason for the saved sample. Press the same level again to clear it, or `U` to undo the last change, including its system defaults. The desk remembers your last sample. `←`/`→` move between samples, `D` opens dimensions, `I` shows details, `Q` opens the queue, and `⌘K`/`Ctrl+K` searches commands and samples. On a narrow screen, use **看参考图** and the on-screen navigation. The example AI score is a fixture. **导出复核记录** downloads the saved decisions, evidence and history from the local project. See [interaction and motion](docs/interface.md).
+
+From **样片队列**, open **整理队列与批次** to view judgment counts in a chart or table, browse previews and reorder whole batches. Reordering is local to the browser and offers Undo and restore-import-order. The workspace is bundled with the release and loads only when opened.
 
 ## Review your own batches
 
@@ -46,7 +49,7 @@ python tools/import_comfy.py --outputs output/pilot --inputs input \
 python app.py --project .local/review
 ```
 
-The importer uses the matching `SaveImage` graph branch when identifiable. Dynamic references and ambiguous multi-prompt graphs can be attached in the manifest. Use image crops, not filesystem-specific workflow paths, as the review evidence.
+The importer uses the matching `SaveImage` graph branch when identifiable and fills out the framing and applicable dimensions when the prompt has clear camera language. Dynamic references and ambiguous multi-prompt graphs can be attached in the manifest. Use image crops, not filesystem-specific workflow paths, as the review evidence.
 
 ## Operator runbook
 
@@ -106,4 +109,4 @@ See [feedback-driven character preferences](docs/preference.md) for a pilot rank
 
 ## Verification
 
-`python -m unittest discover -s tests` checks the storage and evaluation contracts. `tests/browser_smoke.py` is an optional Playwright test against a freshly generated demo project.
+`python -m unittest discover -s tests` checks storage, evaluation and dataset handoff. `tests/browser_smoke.py` exercises review and album workflows with disposable projects, and can run the Chromium, Firefox, WebKit and axe-core matrix. The [design directory](design/) contains the editable Penpot prototype and a component state preview.

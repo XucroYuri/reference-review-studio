@@ -68,6 +68,20 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(any('summary counts' in error for error in report['errors']))
         self.assertTrue(any('字幕文件与清单不一致' in warning for warning in report['warnings']))
 
+    def test_display_dimensions_honor_exif_orientation(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow is not installed')
+        row = self.rows[0]
+        path = self.root / row['path']
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new('RGB', (24, 12)).save(path, format='JPEG', exif=exif)
+        row.update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(), bytes=path.stat().st_size, width=12, height=24)
+        (self.root / 'manifest.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in self.rows), encoding='utf-8')
+        self.assertEqual(verify(self.root)['errors'], [])
+
     def test_missing_manifest_is_reported(self):
         (self.root / 'manifest.jsonl').unlink()
         self.assertEqual(verify(self.root)['errors'], ['缺少 manifest.jsonl'])

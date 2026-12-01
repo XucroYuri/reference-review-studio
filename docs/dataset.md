@@ -36,7 +36,7 @@ The review export is feedback, not a dataset: it has decisions and AI evidence, 
 
 | Field | Meaning |
 |---|---|
-| `out` | Output directory. Refuses to overwrite without `--force`; builds in a `.partial` staging directory and renames on success. |
+| `out` | Output directory. Refuses to overwrite without `--force`. The builder verifies a sibling staging directory before publishing and restores the previous output if publication fails. |
 | `project` | Review project directory (`project.json`, `auto.json`, `reviews.sqlite3`). Optional if album manifests are supplied. |
 | `generated.require_likeness` | Default `true`: only `像` decisions are eligible. Set `false` only for a deliberately unlabeled pool. |
 | `generated.require_stable` | Default `false`. When `true`, a sample whose blind re-check flipped the `像/不像` decision is skipped as `unstable_likeness` until a clearer decision is recorded. |
@@ -44,7 +44,7 @@ The review export is feedback, not a dataset: it has decisions and AI evidence, 
 | `generated.require_human` | Dimensions that must carry a human rating, not a system default. `min_scores` otherwise accepts any rated row, including desk-written `系统` rows for dimensions with integer AI evidence. List those dimensions here (for example `["face"]`) when the gate must be purely human. 技术瑕疵 is never auto-filled. |
 | `generated.min_scores` | Human star floors, e.g. `{"artifacts": 3}`. A missing or `待复核` score skips the sample with a reason. |
 | `generated.caption` | `title`, `prompt`, `structured` or `none`. `structured` composes role, framing, pose, expression, wardrobe and scene from the review item's checks when present and strips image tokens and reference boilerplate; `prompt` copies raw text and still contains image tokens. |
-| `real.manifests` | Album desk `manifest.jsonl` paths (schema 2 with hashes). Repeat for several exports. |
+| `real.manifests` | Album desk `manifest.jsonl` paths (schema 2 with hashes). A missing manifest, missing selected asset or changed asset hash stops the build before publication. |
 | `real.include_crop` / `include_original` | Emit the square crop and/or the untouched original. |
 | `real.role` | `from_album` derives the role from the first album path segment; otherwise a fixed string. |
 | `real.caption_template` | `{album}`, `{role}`, `{kind}` (`crop`/`original`), `{note}`. |
@@ -86,14 +86,17 @@ A manifest record:
 
 `gate.reviewer` records the optional operator name stored with the approving likeness decision; `gate.scores` keeps the human star floor values. Real samples carry the album manifest fields as provenance (`source`, `album`, `crop`, `source_sha256`, `width`, `height`, `reason`, `override`) and `gate.source_sha256` records the original photo hash. `origin` always points at the input file the copy came from; it is not portable across machines, so use `sha256` as the durable identity.
 
-## Verify before training
+## Preview and verify
+
+Use `--dry-run` to see split counts, sources and exclusion reasons before writing files. A successful build runs the verifier on the staged output before publishing.
 
 ```sh
+python tools/build_dataset.py --spec .local/dataset-spec.json --dry-run
 python tools/build_dataset.py --spec .local/dataset-spec.json
 python tools/verify_dataset.py .local/datasets/anran-v1 --json .local/verify.json
 ```
 
-`tools/verify_dataset.py` recomputes every sha256 and byte count, checks that each manifest row has a file, that IDs are unique and content is not duplicated, that a group never appears in both splits, that `lists/train.txt` and `lists/val.txt` match the manifest, that captions have their sidecar file, and that `summary.json` agrees with the actual counts. It exits non-zero on errors and reports an empty validation split as a warning, not a pass.
+`tools/verify_dataset.py` recomputes every sha256 and byte count, checks that each manifest row has a file, that IDs are unique and content is not duplicated when deduplication is enabled, that a group never appears in both splits, that `lists/train.txt` and `lists/val.txt` match the manifest, that captions have their sidecar file, and that `summary.json` agrees with the actual counts. It exits non-zero on errors and reports an empty validation split as a warning, not a pass.
 
 Check `summary.json`: `counts`, `skipped_reasons`, `split.val_groups` and `split.note`. A single group cannot produce a validation set — the builder says so instead of silently choosing random samples. Add a second album or batch before training anything you intend to validate.
 

@@ -51,6 +51,40 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(report['pairs'], 1)
         self.assertEqual(report['methods'], {'test': 1})
 
+    def test_calibration_uses_independent_human_decisions_only(self):
+        export = make_export([(4, 4, 'rated')] * 6)
+        export['human']['item2']['pose']['reviewer'] = '系统'
+        export['human']['item3']['pose']['note'] = '采用 AI 建议 · 旧方法'
+        export['human']['item4']['pose']['source'] = 'adopted_ai'
+        export['human']['item5']['pose'].update(note='采用 AI 建议', source='human')
+        export['human']['item6']['pose'].update(note='', reviewer='')
+        export['changes'][5]['note'] = '采用 AI 建议 · 旧方法'
+        export['changes'].extend([
+            dict(item='item1', dimension='pose', automatic={'score': 1}, undone_by=7),
+            dict(item='item1', dimension='pose', automatic={'score': 2}, undo_of=6),
+        ])
+        report = calibrate(export, min_pairs=2)['dimensions'][0]
+        self.assertEqual(report['pairs'], 2)
+        self.assertEqual(report['exact_agreement'], 1.0)
+
+    def test_unmigrated_export_distinguishes_proven_and_ambiguous_legacy_undos(self):
+        export = make_export([])
+        export['human'] = {'sample': {'pose': dict(score=2, state='rated', note='', reviewer='Original')}}
+        export['changes'] = [
+            dict(id=1, item='sample', dimension='pose', score=2, note='', state='rated', reviewer='Original',
+                 previous_score=None, previous_note=None, previous_state=None, automatic={'score': 2}),
+            dict(id=2, item='sample', dimension='pose', score=4, note='changed', state='rated', reviewer='Second',
+                 previous_score=2, previous_note='', previous_state='rated', automatic={'score': 4}),
+            dict(id=3, item='sample', dimension='pose', score=2, note='', state='rated', reviewer='Undoer',
+                 previous_score=4, previous_note='changed', previous_state='rated', automatic={'score': 5}),
+        ]
+        report = calibrate(export, min_pairs=2)['dimensions'][0]
+        self.assertEqual(report['pairs'], 1)
+        self.assertEqual(report['exact_agreement'], 1.0)
+        self.assertNotIn('undo_of', export['changes'][-1])
+        export['changes'][-1]['reviewer'] = 'Original'
+        self.assertEqual(calibrate(export)['dimensions'], [])
+
     def test_insufficient_report_marks_status_and_warnings(self):
         export = make_export([(3, 3, 'rated')])
         result = calibrate(export, min_pairs=5)

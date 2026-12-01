@@ -1,0 +1,384 @@
+"""Album workflows against real previews, SQLite updates, and training export."""
+import json
+import re
+from urllib.parse import urlencode, urljoin
+
+from playwright.sync_api import expect
+
+from browser_fixtures import ALBUM_NAME, AUTOMATIC_BOX, OTHER_ALBUM, api, posted, press_retry, saved_post, wait_routings
+
+
+def box_values(page):
+    return [int(page.locator(f'#crop-{axis}').input_value()) for axis in ('x', 'y', 'side')]
+
+
+def saved_album_row(page, library, row_id, hidden=False):
+    query = urlencode(dict(library=library, album=ALBUM_NAME, page=0, hidden=int(hidden)))
+    rows = api(page, f'/api/albums/page?{query}')['items']
+    return next(row for row in rows if row['id'] == row_id)
+
+
+def drag(page, selector, x_pixels, y_pixels):
+    handle = page.locator(selector).bounding_box()
+    image = page.locator('#editor-img').bounding_box()
+    assert handle and image
+    x = handle['x'] + handle['width'] / 2
+    y = handle['y'] + handle['height'] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + x_pixels * image['width'] / 240, y + y_pixels * image['height'] / 300, steps=5)
+    page.mouse.up()
+
+
+def verify_crop(page, card, library, row_id):
+    editor = page.locator('#editor')
+    preview = card.locator('[data-preview="crop"]')
+    preview.click()
+    expect(editor).to_be_visible()
+    expect(page.locator('#editor-img')).to_be_visible()
+    expect(page.locator('#editor-controls')).to_be_hidden()
+    expect(page.locator('#close-editor')).to_be_focused()
+    page.keyboard.press('Escape')
+    expect(editor).to_be_hidden()
+    expect(preview).to_be_focused()
+
+    trigger = card.locator('[data-edit-crop]')
+    trigger.click()
+    expect(page.locator('#editor-img')).to_be_visible()
+    outline = page.locator('#crop-outline')
+    expect(outline).to_be_visible()
+    assert box_values(page) == AUTOMATIC_BOX
+    drag(page, '#crop-outline', 20, 12)
+    x, y, side = box_values(page)
+    assert x > AUTOMATIC_BOX[0] and y > AUTOMATIC_BOX[1] and side == AUTOMATIC_BOX[2]
+    outline.focus()
+    page.keyboard.press('ArrowLeft')
+    page.keyboard.press('Shift+ArrowDown')
+    assert box_values(page) == [x - 1, y + 10, side]
+    drag(page, '#crop-handle', -18, -18)
+    resized = box_values(page)
+    assert resized[:2] == [x - 1, y + 10] and resized[2] < side
+    page.locator('#crop-handle').focus()
+    page.keyboard.press('ArrowRight')
+    assert box_values(page) == [*resized[:2], resized[2] + 1]
+    manual = box_values(page)
+    assert saved_album_row(page, library, row_id)['box'] == AUTOMATIC_BOX
+
+    page.keyboard.press('Escape')
+    expect(editor).to_be_hidden()
+    expect(trigger).to_be_focused()
+    trigger.click()
+    expect(outline).to_be_visible()
+    assert box_values(page) == manual
+    with saved_post(page, 'albums/choose'):
+        page.locator('#save-box').click()
+    expect(editor).to_be_hidden()
+    expect(trigger).to_be_focused()
+    assert saved_album_row(page, library, row_id)['box'] == manual
+    trigger.click()
+    expect(outline).to_be_visible()
+    page.locator('#reset-box').click()
+    assert box_values(page) == AUTOMATIC_BOX
+    assert saved_album_row(page, library, row_id)['box'] == manual
+    with saved_post(page, 'albums/choose'):
+        page.locator('#save-box').click()
+    expect(editor).to_be_hidden()
+    assert saved_album_row(page, library, row_id)['box'] == AUTOMATIC_BOX
+
+    # Keep an independent draft while undo restores the automatic crop's predecessor.
+    trigger.click()
+    expect(outline).to_be_visible()
+    outline.focus()
+    page.keyboard.press('ArrowRight')
+    independent = box_values(page)
+    assert independent == [AUTOMATIC_BOX[0] + 1, *AUTOMATIC_BOX[1:]]
+    page.keyboard.press('Escape')
+    expect(editor).to_be_hidden()
+    undo = card.locator('[data-undo-crop]')
+    expect(undo).to_be_visible()
+    with saved_post(page, 'albums/choose'):
+        undo.click()
+    expect(undo).to_be_hidden()
+    restored = saved_album_row(page, library, row_id)
+    assert restored['box'] == manual and restored['manual_crop']
+    trigger.click()
+    expect(outline).to_be_visible()
+    assert box_values(page) == independent
+    with saved_post(page, 'albums/choose'):
+        page.locator('#save-box').click()
+    expect(editor).to_be_hidden()
+    assert saved_album_row(page, library, row_id)['box'] == independent
+
+    # Make a competing crop edit without refreshing the card, like another tab.
+    choose = urljoin(page.url, '/api/albums/choose')
+    other_box = [55, 30, 125]
+    current = saved_album_row(page, library, row_id)
+    changes = {'id': row_id, 'box': other_box, 'media_version': current['media_version'],
+               'expected_crop': {'manual': True, 'box': independent}}
+    for patch in ({'media_version': 'previous-source-version'}, {}):
+        response = page.request.post(choose, data={**changes, **patch}, timeout=6000)
+        if patch:
+            assert response.status == 400, response.text()
+            assert saved_album_row(page, library, row_id)['box'] == independent
+        else:
+            assert response.ok, response.text()
+    expect(undo).to_be_enabled()
+    with page.expect_response(posted('albums/choose')) as rejected:
+        undo.click()
+    assert rejected.value.status == 400, rejected.value.text()
+    expect(undo).to_be_hidden()
+    assert saved_album_row(page, library, row_id)['box'] == other_box
+
+    trigger.click()
+    expect(outline).to_be_visible()
+    assert box_values(page) == other_box
+    page.locator('#reset-box').click()
+    with saved_post(page, 'albums/choose'):
+        page.locator('#save-box').click()
+    expect(editor).to_be_hidden()
+    automatic = saved_album_row(page, library, row_id)
+    assert automatic['box'] == AUTOMATIC_BOX and not automatic['manual_crop']
+
+
+def verify_selection(page, card, second, library, row_id):
+    page.locator('#photos .album-photo').evaluate_all('(rows) => window.__fixtureAlbumRows = rows')
+    crop = card.locator('input[data-pick="crop"]')
+    full = card.locator('input[data-pick="full"]')
+    with saved_post(page, 'albums/choose'):
+        crop.check()
+    assert saved_album_row(page, library, row_id)['crop_pick']
+    expect(crop).to_be_checked()
+
+    def fail_selection(route):
+        route.fulfill(status=503, json={'error': 'synthetic album save failure'})
+
+    page.route('**/api/albums/choose', fail_selection, times=1)
+    with page.expect_response(posted('albums/choose')) as failed:
+        full.check()
+    assert failed.value.status == 503
+    retry = card.locator('[data-retry-pick]')
+    expect(retry).to_be_visible()
+    expect(full).to_be_checked()
+    expect(page.locator('#export')).to_be_disabled()
+    expect(card.locator('.photo-pick-status')).to_contain_text('synthetic album save failure')
+    assert not saved_album_row(page, library, row_id)['full_pick']
+    with saved_post(page, 'albums/choose'):
+        retry.click()
+    expect(full).to_be_checked()
+    expect(retry).to_be_hidden()
+    assert saved_album_row(page, library, row_id)['full_pick']
+    expect(page.locator('#export')).to_be_enabled()
+
+    card.locator('.photo-note > summary').click()
+    note = card.locator('textarea')
+    note_text = '合成样片复核 / 浏览器检查'
+    note.fill(note_text)
+    other_pick = second.locator('input[data-pick="crop"]')
+    with page.expect_request('**/api/albums/choose'):
+        other_pick.check()
+    note.evaluate('node => { node.focus(); node.setSelectionRange(2, 5); }')
+    expect(other_pick).to_be_enabled()
+    expect(note).to_have_value(note_text)
+    expect(note).to_be_focused()
+    assert note.evaluate('node => [node.selectionStart, node.selectionEnd]') == [2, 5]
+    with saved_post(page, 'albums/choose'):
+        other_pick.uncheck()
+    with saved_post(page, 'albums/choose'):
+        card.locator('[data-save-note]').click()
+    assert saved_album_row(page, library, row_id)['note'] == note_text
+    assert page.locator('#photos .album-photo').evaluate_all('''rows => rows.every(
+        (row, index) => row === window.__fixtureAlbumRows[index])''')
+    return note_text
+
+
+def verify_visibility(page, card, second, library, row_id):
+    with saved_post(page, 'albums/choose'):
+        card.locator('[data-photo-visibility]').click()
+    expect(card).to_have_count(0)
+    assert saved_album_row(page, library, row_id, hidden=True)['visibility'] == 'hide'
+    expect(second).to_be_visible()
+    assert second.evaluate('node => node === window.__fixtureAlbumRows[1]')
+    undo = page.locator('#undo-visibility')
+    expect(undo).to_be_visible()
+    with saved_post(page, 'albums/choose'):
+        undo.click()
+    expect(card).to_be_visible()
+    assert saved_album_row(page, library, row_id)['visibility'] == 'auto'
+    assert second.evaluate('node => node === window.__fixtureAlbumRows[1]')
+
+    page.locator('#excluded-label').click()
+    folded = page.locator('#hidden-photos .album-photo')
+    expect(folded).to_have_count(12)
+    expect(folded.first).to_contain_text('synthetic-241.png')
+    page.locator('#hidden-next').click()
+    expect(folded).to_have_count(2)
+    expect(folded.first).to_contain_text('synthetic-253.png')
+    page.locator('#hidden-prev').click()
+    expect(folded).to_have_count(12)
+    page.locator('#excluded-label').click()
+    expect(folded.first).to_be_hidden()
+
+
+def verify_export(page, albums, note):
+    with page.expect_response(posted('albums/export')) as event:
+        page.locator('#export').click()
+    assert event.value.ok, event.value.text()
+    job = event.value.json()['job']
+    expect(page.locator('#jobs')).to_contain_text('导出 · 完成', timeout=10000)
+    expect(page.get_by_role('button', name='复制导出路径')).to_be_visible()
+    destination = albums.export_root / f'dataset-{job}'
+    summary = json.loads((destination / 'summary.json').read_text(encoding='utf-8'))
+    assert summary['selected'] == summary['crops'] == summary['originals'] == 1
+    record, = (json.loads(line) for line in (destination / 'manifest.jsonl').read_text(encoding='utf-8').splitlines())
+    assert record['source'] == f'{ALBUM_NAME}/synthetic-001.png'
+    assert record['crop'] == AUTOMATIC_BOX and record['note'] == note and not record['override']
+    for field in ('output_crop', 'output_original'):
+        assert (destination / record[field]).is_file()
+
+
+
+def fail_album_request(route):
+    route.fulfill(status=503, json={'error': 'synthetic album load failure'})
+
+
+def verify_retry_focus(page, url, row_id, next_id):
+    cards = page.locator('#photos .album-photo')
+    for endpoint, retry, recovered in (
+        ('status', '#retry-status', '#album-title'),
+        ('list?*', '#retry-library', '#available-label'),
+        ('page?*', '#visible-retry', '#available-label'),
+    ):
+        page.route(f'**/api/albums/{endpoint}', fail_album_request, times=1)
+        page.goto(f'{url}/albums')
+        press_retry(page, page.locator(retry))
+        expect(cards).to_have_count(12)
+        expect(page.locator(recovered)).to_be_focused()
+
+    page.route('**/api/albums/page?*', fail_album_request, times=1)
+    page.goto(f'{url}/albums')
+    expect(page.locator('#visible-retry')).to_be_visible()
+    held = []
+
+    def hold_page(route):
+        held.append(route)
+
+    page.route('**/api/albums/page?*', hold_page, times=1)
+    press_retry(page, page.locator('#visible-retry'))
+    wait_routings(page, held)
+    theme = page.locator('#theme')
+    theme.focus()
+    held.pop().continue_()
+    expect(cards).to_have_count(12)
+    expect(theme).to_be_focused()
+
+    folded_request = re.compile(r'/api/albums/page\?[^#]*\bhidden=1(?:&|$)')
+    page.route(folded_request, fail_album_request, times=1)
+    page.locator('#excluded-label').press('Enter')
+    press_retry(page, page.locator('#hidden-retry'))
+    expect(page.locator('#hidden-photos .album-photo')).to_have_count(12)
+    expect(page.locator('#excluded-label')).to_be_focused()
+    page.keyboard.press('Enter')
+    expect(page.locator('#hidden-photos .album-photo').first).to_be_hidden()
+
+    page.route('**/api/albums/browse?*', fail_album_request, times=1)
+    page.locator('#picker summary').press('Enter')
+    press_retry(page, page.locator('#retry-folder'))
+    expect(page.locator('#location')).to_contain_text('/gallery')
+    expect(page.locator('#location')).to_be_focused()
+
+    def fail_detail(route):
+        route.fulfill(status=404, body='synthetic missing editor image')
+
+    for photo_id, control, recovered in (
+        (row_id, '[data-preview="full"]', '#close-editor'),
+        (next_id, '[data-edit-crop]', '#crop-outline'),
+    ):
+        page.route(f'**/album-media/{photo_id}/detail*', fail_detail, times=1)
+        opener = page.locator(f'#photos .album-photo[data-photo-id="{photo_id}"] {control}')
+        opener.press('Enter')
+        press_retry(page, page.locator('#retry-editor-image'))
+        expect(page.locator('#editor-img')).to_be_visible()
+        expect(page.locator(recovered)).to_be_focused()
+        page.keyboard.press('Escape')
+        expect(page.locator('#editor')).to_be_hidden()
+        expect(opener).to_be_focused()
+
+
+def verify_albums(page, url, albums, library):
+    first, following, no_auto, *_ = albums.page(library, ALBUM_NAME, 0, False)['items']
+    with albums.connect() as conn:
+        conn.execute("UPDATE photos SET box='null', override_box=? WHERE id=?", (json.dumps(AUTOMATIC_BOX), no_auto['id']))
+    row_id = first['id']
+    next_id = following['id']
+    verify_retry_focus(page, url, row_id, next_id)
+
+    def fail_preview(route):
+        route.fulfill(status=404, body='synthetic missing preview')
+
+    page.route(f'**/album-media/{row_id}/crop*', fail_preview, times=1)
+    page.goto(f'{url}/albums')
+    expect(page.locator('#album')).to_have_value(ALBUM_NAME)
+    cards = page.locator('#photos .album-photo')
+    expect(cards).to_have_count(12)
+    card = page.locator(f'#photos .album-photo[data-photo-id="{row_id}"]')
+    second = page.locator(f'#photos .album-photo[data-photo-id="{next_id}"]')
+    retry = card.locator('[data-preview-retry="crop"]')
+    expect(retry).to_be_visible()
+    retry.click()
+    image = card.locator('[data-preview="crop"] img')
+    expect(image).to_be_visible()
+    page.wait_for_function('''id => {
+        const image = document.querySelector(`[data-photo-id="${id}"] [data-preview="crop"] img`);
+        return image?.complete && image.naturalWidth;
+    }''', arg=row_id)
+    expect(retry).to_be_hidden()
+    expect(page.locator('#export')).to_be_disabled()
+
+    def fail_page(route):
+        route.fulfill(status=503, json={'error': 'synthetic album page failure'})
+
+    page.route('**/api/albums/page?*', fail_page, times=1)
+    page.locator('#visible-next').click()
+    expect(page.locator('#visible-retry')).to_be_visible()
+    expect(cards.first).to_contain_text('synthetic-001.png')
+    press_retry(page, page.locator('#visible-retry'))
+    expect(cards.first).to_contain_text('synthetic-013.png')
+    expect(page.locator('#available-label')).to_be_focused()
+    page.locator('#visible-prev').click()
+    expect(cards.first).to_contain_text('synthetic-001.png')
+    expect(page.locator('#available-label')).to_be_focused()
+    page.locator('#album').select_option(OTHER_ALBUM)
+    expect(cards).to_have_count(3)
+    page.locator('#album').select_option(ALBUM_NAME)
+    expect(cards).to_have_count(12)
+
+    note = verify_selection(page, card, second, library, row_id)
+    verify_visibility(page, card, second, library, row_id)
+    verify_crop(page, card, library, row_id)
+
+    no_auto_card = page.locator(f'#photos .album-photo[data-photo-id="{no_auto["id"]}"]')
+    no_auto_pick = no_auto_card.locator('input[data-pick="crop"]')
+    with saved_post(page, 'albums/choose'):
+        no_auto_pick.check()
+    no_auto_card.locator('[data-edit-crop]').click()
+    expect(page.locator('#crop-outline')).to_be_visible()
+    page.locator('#reset-box').click()
+    with saved_post(page, 'albums/choose'):
+        page.locator('#save-box').click()
+    expect(page.locator('#editor')).to_be_hidden()
+    cleared = saved_album_row(page, library, no_auto['id'])
+    assert cleared['box'] is None and not cleared['crop_pick']
+    with saved_post(page, 'albums/choose'):
+        no_auto_card.locator('[data-undo-crop]').click()
+    expect(no_auto_pick).to_be_checked()
+    restored = saved_album_row(page, library, no_auto['id'])
+    assert restored['box'] == AUTOMATIC_BOX and restored['manual_crop'] and restored['crop_pick']
+    with saved_post(page, 'albums/choose'):
+        no_auto_pick.uncheck()
+
+    page.reload()
+    expect(card.locator('input[data-pick="crop"]')).to_be_checked()
+    expect(card.locator('input[data-pick="full"]')).to_be_checked()
+    card.locator('.photo-note > summary').click()
+    expect(card.locator('textarea')).to_have_value(note)
+    verify_export(page, albums, note)

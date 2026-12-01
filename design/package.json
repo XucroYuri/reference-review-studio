@@ -1,0 +1,14 @@
+{
+  "name": "review-desk-design",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "storybook": "storybook dev --host 127.0.0.1 --port 6006 --disable-telemetry --no-open",
+    "build-storybook": "storybook build --disable-telemetry"
+  },
+  "devDependencies": {
+    "@storybook/html-vite": "10.6.9",
+    "storybook": "10.6.9",
+    "vite": "7.3.1"
+  }
+}

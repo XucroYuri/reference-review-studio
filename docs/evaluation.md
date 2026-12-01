@@ -26,7 +26,7 @@ A crop can only support labels for the regions it shows. `tools/infer_framing.py
 | chest-up | yes | no | no | no |
 | head and shoulders | no | no | no | no |
 
-Unset dimensions stay reviewable. A `false` entry means "this crop cannot support that label": the desk shows the hint, marks the row with an amber edge, and offers `不适用` as the natural action. It is guidance, not a lock — an explicit override is always allowed and recorded. Prefer unannotated framing over a guessed one; the tool prints how many prompts it could not classify. Preserve manual `applicability` edits by running without `--force` unless you mean to replace them.
+Unset dimensions stay reviewable. The desk hides dimensions marked `false` for this crop. A previously scored dimension stays visible so you can clear the incompatible score. Prefer unannotated framing over a guessed one; the tool prints how many prompts it could not classify. Preserve manual `applicability` edits by running without `--force` unless you mean to replace them.
 
 ## Automatic checks
 
@@ -66,7 +66,7 @@ Labels from one operator on one pass are not automatically stable. Start the des
 python app.py --project .local/review --recheck-rate 0.1 --recheck-seed v1
 ```
 
-About one in ten judged items is flagged (`需复核` badge) exactly once: the sample is a hash of the seed and the item ID, so the same seed picks the same items and the same flags survive restarts. Only items that already have a likeness decision are flagged. Open a sampled item; the old stars, decision and notes are hidden automatically; every write in that mode carries `recheck=1` in the change history. Saving a likeness decision completes the re-check and clears the badge.
+About one in ten judged items is flagged (`需复核` badge) exactly once: the sample is a hash of the seed and the item ID, so the same seed picks the same items and the same flags survive restarts. A previously recorded preference, including level 3, or an existing yes/no likeness judgment makes an item eligible. Open a sampled item; the old stars, decision and notes are hidden automatically; rated dimensions in that mode are marked in the change history. Saving any of the five preference levels completes the re-check, including a repeat of the previous judgment. Undo reopens it.
 
 Then measure stability with the export:
 
@@ -107,9 +107,9 @@ The desk is keyboard-first because a full dimension pass used to cost about four
 | 4 | 不够像 · 不喜欢 | `likeness = 0` | neutral |
 | 5 | 完全不像 · 很不喜欢 | `likeness = 0` | neutral |
 
-Level 2 opens the reason strip (`1` 显老, `2` 表情改变, `3` 皱纹/肤质, `4` 妆造/风格, `5` 其他, `Enter`/`Space` 只记录, `Esc` 取消) before writing. `←`/`→` move between samples, `Q` opens the queue, and `U` undoes the whole preference action (the toast also offers 撤销). Approved samples (levels 1–2) receive system defaults only for still-pending dimensions that already have an integer AI score; those rows carry reviewer `系统` and are shown as `系统 4★` in the dimension panel. Human edits always overwrite them, and `generated.require_human` makes the dataset gate reject them. There is deliberately no automatic 技术瑕疵 score: rate it in `D` when the gate requires it.
+Every level saves immediately. After choosing level 2, **补充原因** opens the optional choices for that saved sample. `U` undoes the preference, its related decisions and any system defaults created by that action. Repeating the selected level on a regular pass clears the preference and preserves the independent dimension scores. For levels 1–2, the server may fill applicable, pending dimensions with an existing integer suggestion. Those rows show `系统` in the dimension panel. **技术瑕疵** is always scored independently by the reviewer.
 
-Detail is on demand: `D` opens dimensions (`←`/`→` select, `0`–`5` score, `X` not applicable, `A` adopt AI), `I` shows prompt, evidence and hashes, clicking the generated image opens a full-size view, `V` cycles references, and `,` opens filters/settings. The five-level preference is stored as a separate `preference` row; the desk also derives the compatibility `likeness` row and an `aesthetic` flag for level 2. Level 2's reason strip is the only extra step; other levels are one key. Sampled re-checks hide the previous decision automatically rather than asking the operator to remember a blind mode. The batch selector shows judged/total per batch so unfinished work is visible before opening it.
+Use `D` for dimensions and `I` for prompts, evidence and generation records. Use `←`/`→` for the previous or next sample, `Q` for the queue, and `,` for filters and settings. The queue can jump to remaining work. The five-level preference is stored separately from its derived likeness and aesthetic fields. During a blind re-check, the earlier judgment and automatic evidence stay hidden.
 
 Writes are optimistic and queued per item and dimension: a fast operator cannot lose a rating because an earlier request is still in flight. When a write fails, the row rolls back to the previous saved value and the status line carries the error; nothing is dropped silently. The revision history keeps the value each undo replaced, so undo is itself auditable.
 

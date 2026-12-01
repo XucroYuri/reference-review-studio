@@ -89,7 +89,7 @@ def text(result):
     if result['preference_levels']:
         lines.append('五级偏好：' + '，'.join(f'{level}级 {count}' for level, count in result['preference_levels'].items()))
     if not result['labels']:
-        lines.append('还没有审美标签；在评审台按 A（像·不喜欢）记录。')
+        lines.append('还没有审美标签。选择 2「有些像 · 不喜欢」后可补充原因。')
     return '\n'.join(lines)
 
 

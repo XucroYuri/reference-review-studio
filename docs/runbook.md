@@ -21,14 +21,14 @@ python app.py --project .local/demo
 
 Open http://127.0.0.1:8765, click through one sample with the keyboard, then press `Ctrl+C`. If the demo works, the UI is functional; everything else is your data.
 
-## 2. Pre-annotate framing, then import your batches
+## 2. Import your batches and check framing
 
 ```sh
 python tools/infer_framing.py .local/review/project.json        # dry run: look at framing counts
 python tools/infer_framing.py .local/review/project.json --write
 ```
 
-Only explicit camera language is classified; contradictory prompts stay unknown and stay reviewable. `tools/import_comfy.py` creates `project.json` items with seed, image hash, workflow hash and model names from PNG metadata. Keep item IDs stable across re-imports.
+`tools/import_comfy.py` creates items with seed, image hash, workflow hash and model names from PNG metadata. It fills framing and applicable dimensions from clear camera language. Use the commands above for an existing or manually assembled manifest. Keep stable IDs across imports so earlier decisions remain attached.
 
 ## 3. Review
 
@@ -43,18 +43,18 @@ python app.py --project .local/review \
 
 Workflow rules that keep labels usable:
 
-1. Fill the operator name once in `,` → 筛选与设置.
+1. To attribute a review to an operator, enter their name under 筛选与设置 → 评审偏好. The desk remembers it.
 2. Per sample: press `1`–`5` and the desk advances:
    - `1 很像 · 喜欢`
-   - `2 有些像 · 不喜欢` (a reason strip opens; `1`–`5` choose 显老/表情改变/皱纹·肤质/妆造·风格/其他, `Enter`/`Space` records without reason, `Esc` cancels)
+   - `2 有些像 · 不喜欢`. The choice saves immediately. Use **补充原因** to add a reason for that sample, including after the desk advances.
    - `3 有点儿像 · 可选`
    - `4 不够像 · 不喜欢`
    - `5 完全不像 · 很不喜欢`
 
-   The level is one ordinal preference label; the desk derives `likeness` as yes for 1–2, pending for 3, no for 4–5. `generated.exclude_aesthetic_dislike` (default `true`) excludes level 2 (`像但不喜欢`) from training; levels 4–5 are already excluded by `likeness = no`. `U` undoes the whole action, including the derived rows.
-3. On levels 1–2, the server fills still-pending dimensions that already have an integer AI score, written with reviewer `系统` and visible in `D` as `系统 4★`. Human edits always replace system rows. There is no automatic artifacts score: rate 技术瑕疵 in `D` when a gate needs it, or add `generated.require_human` to reject system defaults for a dimension.
+   The level is one ordinal preference label; the desk derives `likeness` as yes for 1–2, pending for 3, no for 4–5. `generated.exclude_aesthetic_dislike` (default `true`) excludes level 2 (`像但不喜欢`) from training; levels 4–5 are already excluded by `likeness = no`. `U` undoes the whole action, including its system defaults. Repeating the selected level on a regular pass clears the preference.
+3. On levels 1–2, the server fills still-pending dimensions that already have an integer AI score, written with reviewer `系统` and visible in `D` as `系统 4 星`. Human edits always replace system rows. There is no automatic artifacts score: rate 技术瑕疵 in `D` when a gate needs it, or add `generated.require_human` to reject system defaults for a dimension.
 4. Inspect only when needed: `D` dimensions (`←`/`→` choose, `0`–`5` score, `X` not applicable, `A` adopt AI), `I` prompt/evidence/hashes, `Q` queue, click the generated image for full size. Mark `不适用` rather than scoring an absent region.
-5. Sampled re-checks open blind automatically (the old decision is hidden); decide again. The re-check is how label stability is measured. Undo the last write with `U` (also offered in the toast).
+5. Sampled re-checks open blind automatically. Any of the five levels, including an unchanged decision, records a completed re-check. Undoing the re-check restores the previous judgment and reopens the blind task.
 
 ## 4. Check readiness before believing anything
 
@@ -66,7 +66,7 @@ python tools/aesthetic_report.py .local/review --json .local/aesthetic.json
 The report must show:
 
 - every batch with `判断 == 总数` before a dataset pass is considered complete;
-- `默认门槛通过 > 0` — approved samples must also meet the star floors you plan to use;
+- `按评审标签预计通过 > 0` — approved samples must also meet the star floors you plan to use;
 - no missing evidence dimensions unless you accept manual judgments there;
 - `校准配对 > 0` before reading any AI kappa;
 - re-check rows once stability matters.
@@ -91,10 +91,11 @@ Write `.local/dataset-spec.json` (example in [dataset](dataset.md)):
 - `split.val_fraction` and `dedupe.near_duplicate_hamming` (6 is conservative).
 
 ```sh
+python tools/build_dataset.py --spec .local/dataset-spec.json --dry-run
 python tools/build_dataset.py --spec .local/dataset-spec.json
 ```
 
-Then verify what was produced:
+The builder checks required album inputs and verifies the staged output before publishing. Save the standalone verification report with your handoff when needed.
 
 ```sh
 python tools/verify_dataset.py .local/datasets/anran-v1 --json .local/verify.json
@@ -115,7 +116,7 @@ Treat a dataset as usable only when all of these are true:
 
 ## 8. Known limits
 
-- AI evidence cannot be a gate. It is a suggestion plus rationale; every build decision re-reads human rows.
+- Dataset qualification uses the recorded review and configured star floors. Use `generated.require_human` for dimensions where a system default is insufficient.
 - Expression scores stay withheld until a per-dimension calibration supports them.
 - Measured body evidence is comparative, estimator-inflated and never becomes stars.
 - Artifact scoring is human work; there is no automatic detector.

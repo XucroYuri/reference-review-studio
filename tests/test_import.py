@@ -40,6 +40,8 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(name, 'pilot_01.png')
         self.assertEqual(record['seed'], 777)
         self.assertEqual(record['prompt'], 'same character, chest-up')
+        self.assertEqual(record['framing'], 'chest')
+        self.assertIs(record['applicability']['legs'], False)
         self.assertEqual(record['image_sha256'], __import__('hashlib').sha256(
             (self.outputs / 'pilot_01.png').read_bytes()).hexdigest())
         self.assertEqual(record['workflow_sha256'], __import__('hashlib').sha256(
@@ -54,6 +56,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(record['prompt'], '')
         self.assertNotIn('workflow_sha256', record)
         self.assertNotIn('models', record)
+        self.assertNotIn('framing', record)
         self.assertIn('image_sha256', record)
 
 
