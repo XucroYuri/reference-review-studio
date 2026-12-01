@@ -380,8 +380,12 @@ class Albums:
                 selected=len(rows), crops=sum(1 for r in written if r['output_crop']),
                 originals=sum(1 for r in written if r['output_original']))
             (stage/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
-            # The user may edit in another tab while images are copied. Publish only
-            # the exact selection and annotations that the export actually used.
+            # Hashing large originals should not hold the write lock while the user works.
+            for row, record in zip(rows, written):
+                source_path = self.file_in(root, row['relative'])
+                if digest(source_path) != record['source_sha256']:
+                    raise ValueError(f'导出期间原图发生变化，请重新扫描：{row["relative"]}')
+            # Publish only the exact selection and annotations that the export used.
             with self.connect() as conn:
                 conn.execute('BEGIN IMMEDIATE')
                 current = conn.execute('''SELECT * FROM photos WHERE library=? AND token IS NOT NULL AND indexed=1
@@ -391,11 +395,9 @@ class Albums:
                 if ([tuple(row[key] for key in fields) for row in current]
                         != [tuple(row[key] for key in fields) for row in rows]):
                     raise ValueError('导出期间选择或方裁发生变化，请重新导出')
-                for row, record in zip(current, written):
-                    source_path = self.file_in(root, row['relative'])
-                    stat = source_path.stat()
-                    if ((stat.st_mtime_ns, stat.st_size) != (row['modified'], row['size'])
-                            or digest(source_path) != record['source_sha256']):
+                for row in current:
+                    stat = self.file_in(root, row['relative']).stat()
+                    if (stat.st_mtime_ns, stat.st_size) != (row['modified'], row['size']):
                         raise ValueError(f'导出期间原图发生变化，请重新扫描：{row["relative"]}')
                 stage.rename(destination)
         except Exception:
