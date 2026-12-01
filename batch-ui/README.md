@@ -15,9 +15,9 @@ The build type-checks the TSX source, bundles the application with esbuild, gene
 
 ## Data and navigation
 
-Groups use the manifest's `batch` field across roles. Missing and empty batch names share the `''` key. The list starts in first-appearance order. Explicit moves save the ordered names to `review-batch-order:<project_key>` in local storage. Unlisted names follow in original order. Restoring import order removes the key, allowing the desk to reproduce the original item sequence. Undo keeps its previous and resulting orders in session storage, validates the current saved order and survives a reload in the same tab.
+Groups use the manifest's `batch` field across roles. Missing and empty batch names share the `''` key. A batch name is the group identity for sorting: use stable, distinct names across imports. Renaming one makes it a new group, and reusing a name reuses that group's saved position. The list starts in first-appearance order. Explicit moves save the ordered names to `review-batch-order:<project_key>` in local storage. Unlisted names follow in original order. Restoring import order removes the key, allowing the desk to reproduce the original item sequence. Undo keeps its previous and resulting orders in session storage, validates the current saved order and survives a reload in the same tab.
 
-The report counts binary likeness decisions, marked but undecided samples, and unmarked samples. For imported items with a preference alone, levels 1–2 indicate “像”, 3 indicates “已标待定” and 4–5 indicate “不像”. The data table exposes the counts and percentages. Selecting a batch leaves the desk cursor intact. Each preview links to its own `/?item=<id>`, and the return link restores the entry sample.
+The report follows the same preference-first rule as the review desk, then falls back to legacy likeness decisions when no five-level preference exists. Levels 1–2 indicate “像”, 3 indicates “已标待定” and 4–5 indicate “不像”. The data table exposes the counts and percentages. Selecting a batch leaves the desk cursor intact. Each preview links to its own `/?item=<id>`, and the return link restores the entry sample.
 
 The Embla gallery mounts up to 12 cards from the selected batch and paginates the rest. On touch screens the strip supports horizontal swipes. Sorting supports a pointer handle, a keyboard handle and move buttons. The batch finder becomes available at eight groups.
 
@@ -35,4 +35,5 @@ With Playwright, a Chromium executable and Pillow available, run `python check_b
 
 ```sh
 uv run --no-project --with playwright --with pillow python check_browser.py
+uv run --no-project --with playwright --with pillow python check_rating.py
 ```
