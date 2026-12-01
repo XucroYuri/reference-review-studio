@@ -1396,12 +1396,26 @@ function trapFocus(event, node) {
 function dismissReasonOutside(event) {
   if (aestheticOpen && !event.target.closest?.('#aesthetic-bar, #toast-reason')) closeReasonBar(false);
 }
+document.addEventListener('click', event => {
+  const warning = $('departure-warning');
+  if (!warning.inert && !warning.contains(event.target)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    $('cancel-departure').focus({ preventScroll: true });
+  }
+}, true);
 document.addEventListener('click', dismissReasonOutside, true);
 document.addEventListener('focusin', dismissReasonOutside);
 
 document.addEventListener('keydown', event => {
   const key = event.key;
   if (!project || event.defaultPrevented || event.isComposing || key === 'Process') return;
+  if (!$('departure-warning').inert) {
+    if (key === 'Tab') trapFocus(event, $('departure-warning'));
+    else if (key === 'Escape') { event.preventDefault(); $('cancel-departure').click(); }
+    else if (key !== 'Enter' && key !== ' ') event.preventDefault();
+    return;
+  }
   if (event.key === 'Tab') {
     const target = panelNodes()[openPanel];
     if (target) { trapFocus(event, target); return; }
@@ -1600,8 +1614,14 @@ function boot() {
     if (!allowDeparture && (inflight || failedReviews.size)) { event.preventDefault(); event.returnValue = true; }
   });
   for (const id of ['export-feedback', 'album-link', 'manage-batches']) {
+    $(id).addEventListener('auxclick', event => {
+      if (inflight || failedReviews.size) {
+        event.preventDefault();
+        $(id).click();
+      }
+    });
     $(id).addEventListener('click', async event => {
-      if ((!inflight && !failedReviews.size) || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (!inflight && !failedReviews.size) return;
       event.preventDefault();
       const url = event.currentTarget.href;
       const request = ++departure;

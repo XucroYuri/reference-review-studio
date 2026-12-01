@@ -86,6 +86,20 @@ class CropTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '原图已更新'):
             albums.choose(dict(id=row['id'], box=[0, 0, 20], media_version='stale'))
 
+    def test_crop_receipt_is_atomic_and_rejects_reuse_and_stale_replay(self):
+        albums, _, library = self.make_albums()
+        row = albums.page(library, 'albumA', 0, False)['items'][0]
+        patch = dict(id=row['id'], request_id='stable-retry', media_version=row['media_version'],
+                     expected_crop=dict(manual=False, box=row['box']), box=[10, 10, 120])
+        self.assertEqual(albums.choose(patch), {'saved': True, 'replayed': False})
+        self.assertEqual(albums.choose(patch), {'saved': True, 'replayed': True})
+        with self.assertRaisesRegex(ValueError, '重试标识'):
+            albums.choose({**patch, 'box': [11, 10, 120]})
+        albums.choose(dict(id=row['id'], box=[12, 10, 120]))
+        with self.assertRaisesRegex(ValueError, '其他页面更新'):
+            albums.choose(patch)
+        self.assertEqual(albums.page(library, 'albumA', 0, False)['items'][0]['box'], [12, 10, 120])
+
     def test_export_manifest_carries_hashes_and_summary(self):
         if app.Image is None:
             self.skipTest('Pillow is not installed')
