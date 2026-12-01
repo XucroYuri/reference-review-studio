@@ -140,6 +140,98 @@ def verify_crop(page, card, library, row_id):
     assert automatic['box'] == AUTOMATIC_BOX and not automatic['manual_crop']
 
 
+def verify_crop_recovery(page, card, library, row_id):
+    pick = card.locator('input[data-pick="crop"]')
+    edit = card.locator('[data-edit-crop]')
+    save = page.locator('#save-box')
+    undo = card.locator('[data-undo-crop]')
+    original_requests = []
+
+    def commit_and_drop(route):
+        response = route.fetch(timeout=6000)
+        assert response.ok, response.text()
+        assert response.json() == {'saved': True, 'replayed': False}
+        original_requests.append(route.request.post_data_json)
+        route.abort()
+
+    def retry(control):
+        with page.expect_response(posted('albums/choose')) as event:
+            control.click()
+        response = event.value
+        assert response.ok, response.text()
+        assert response.request.post_data_json == original_requests[-1]
+        assert response.json() == {'saved': True, 'replayed': True}
+
+    with saved_post(page, 'albums/choose'):
+        pick.check()
+    edit.click()
+    expect(page.locator('#crop-outline')).to_be_visible()
+    page.locator('#reset-box').click()
+    page.route('**/api/albums/choose', commit_and_drop, times=1)
+    save.click()
+    expect(page.locator('#editor-error')).to_contain_text('无法确认')
+    cleared = saved_album_row(page, library, row_id)
+    assert cleared['box'] is None and not cleared['crop_pick']
+
+    page.reload()
+    expect(undo).to_be_hidden()
+    edit.click()
+    expect(save).to_have_text('重试保存方裁')
+    retry(save)
+    expect(page.locator('#editor')).to_be_hidden()
+    expect(undo).to_be_enabled()
+
+    page.route('**/api/albums/choose', commit_and_drop, times=1)
+    undo.click()
+    expect(card.locator('.crop-undo-feedback')).to_contain_text('无法确认撤销结果')
+    restored = saved_album_row(page, library, row_id)
+    assert restored['box'] == AUTOMATIC_BOX and restored['manual_crop'] and restored['crop_pick']
+    assert original_requests[0]['request_id'] != original_requests[1]['request_id']
+    page.reload()
+    expect(undo).to_have_text('重试撤销方裁')
+    retry(undo)
+    expect(undo).to_be_hidden()
+    expect(pick).to_be_checked()
+    with saved_post(page, 'albums/choose'):
+        pick.uncheck()
+
+
+def verify_competing_crop_recovery(page, card, library, row_id):
+    # A different tab writes exactly our intended crop. Its success cannot grant this tab an undo.
+    edit = card.locator('[data-edit-crop]')
+    edit.click()
+    outline = page.locator('#crop-outline')
+    expect(outline).to_be_visible()
+    outline.press('ArrowRight')
+    draft = box_values(page)
+    save = page.locator('#save-box')
+
+    def substitute_external_write(route):
+        external = dict(route.request.post_data_json)
+        del external['request_id']
+        response = route.fetch(post_data=external, timeout=6000)
+        assert response.ok, response.text()
+        route.abort()
+
+    page.route('**/api/albums/choose', substitute_external_write, times=1)
+    save.click()
+    expect(page.locator('#editor-error')).to_contain_text('无法确认')
+    with page.expect_response(posted('albums/choose')) as rejected:
+        save.click()
+    assert rejected.value.status == 400, rejected.value.text()
+    expect(save).to_be_disabled()
+    expect(page.locator('#editor-error')).to_contain_text('其他页面更新')
+    assert box_values(page) == draft
+    assert saved_album_row(page, library, row_id)['box'] == draft
+    page.keyboard.press('Escape')
+    expect(card.locator('[data-undo-crop]')).to_be_hidden()
+    edit.click()
+    expect(page.locator('#editor-error')).to_contain_text('其他页面更新')
+    page.locator('#discard-box').click()
+    expect(page.locator('#editor-error')).to_be_empty()
+    page.keyboard.press('Escape')
+
+
 def verify_selection(page, card, second, library, row_id):
     page.locator('#photos .album-photo').evaluate_all('(rows) => window.__fixtureAlbumRows = rows')
     crop = card.locator('input[data-pick="crop"]')
@@ -357,24 +449,8 @@ def verify_albums(page, url, albums, library):
     verify_crop(page, card, library, row_id)
 
     no_auto_card = page.locator(f'#photos .album-photo[data-photo-id="{no_auto["id"]}"]')
-    no_auto_pick = no_auto_card.locator('input[data-pick="crop"]')
-    with saved_post(page, 'albums/choose'):
-        no_auto_pick.check()
-    no_auto_card.locator('[data-edit-crop]').click()
-    expect(page.locator('#crop-outline')).to_be_visible()
-    page.locator('#reset-box').click()
-    with saved_post(page, 'albums/choose'):
-        page.locator('#save-box').click()
-    expect(page.locator('#editor')).to_be_hidden()
-    cleared = saved_album_row(page, library, no_auto['id'])
-    assert cleared['box'] is None and not cleared['crop_pick']
-    with saved_post(page, 'albums/choose'):
-        no_auto_card.locator('[data-undo-crop]').click()
-    expect(no_auto_pick).to_be_checked()
-    restored = saved_album_row(page, library, no_auto['id'])
-    assert restored['box'] == AUTOMATIC_BOX and restored['manual_crop'] and restored['crop_pick']
-    with saved_post(page, 'albums/choose'):
-        no_auto_pick.uncheck()
+    verify_crop_recovery(page, no_auto_card, library, no_auto['id'])
+    verify_competing_crop_recovery(page, second, library, next_id)
 
     page.reload()
     expect(card.locator('input[data-pick="crop"]')).to_be_checked()

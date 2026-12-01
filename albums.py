@@ -6,6 +6,7 @@ from io import BytesIO
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -86,6 +87,9 @@ class Albums:
                     crop_pick INTEGER DEFAULT 0, full_pick INTEGER DEFAULT 0, note TEXT DEFAULT '',
                     UNIQUE(library,relative));
                 CREATE INDEX IF NOT EXISTS photo_albums ON photos(library,album,indexed,relative);
+                CREATE TABLE IF NOT EXISTS album_requests (
+                    request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
+
                 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, library TEXT, kind TEXT, state TEXT,
                     done INTEGER DEFAULT 0, total INTEGER DEFAULT 0, detail TEXT DEFAULT '');
             ''')
@@ -260,6 +264,10 @@ class Albums:
         return row
 
     def choose(self, data):
+        token = data.get('request_id')
+        if token is not None and (not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', token)):
+            raise ValueError('无效的重试标识')
+        fingerprint = sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
         with self.connect() as conn:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute('SELECT * FROM photos WHERE id=? AND token IS NOT NULL AND indexed=1',
@@ -267,6 +275,19 @@ class Albums:
             if not row:
                 raise ValueError('图片尚未完成预处理')
             version = f"{row['modified']:x}-{row['size']:x}"
+            def crop_state(current):
+                return dict(media_version=f"{current['modified']:x}-{current['size']:x}",
+                            manual=bool(current['override_box']),
+                            box=json.loads(current['override_box'] or current['box'] or 'null'),
+                            crop_pick=bool(current['crop_pick']))
+            if token is not None:
+                receipt = conn.execute('SELECT fingerprint,result FROM album_requests WHERE request_id=?', (token,)).fetchone()
+                if receipt:
+                    if receipt['fingerprint'] != fingerprint:
+                        raise ValueError('重试标识已用于不同操作')
+                    if crop_state(row) != json.loads(receipt['result']):
+                        raise ValueError('方裁或选择已在其他页面更新，请重新打开照片')
+                    return dict(saved=True, replayed=True)
             if 'media_version' in data and data['media_version'] != version:
                 raise ValueError('原图已更新，请重新打开这张照片')
             if 'expected_crop' in data:
@@ -297,6 +318,11 @@ class Albums:
                 raise ValueError('先设置方裁范围')
             conn.execute('UPDATE photos SET override_box=?,visibility=?,crop_pick=?,full_pick=?,note=? WHERE id=?',
                              (json.dumps(box) if box is not None else None,vis,crop,full,note,row['id']))
+            if token is not None:
+                saved = conn.execute('SELECT * FROM photos WHERE id=?', (row['id'],)).fetchone()
+                conn.execute('INSERT INTO album_requests(request_id,fingerprint,result) VALUES(?,?,?)',
+                             (token, fingerprint, json.dumps(crop_state(saved), ensure_ascii=False)))
+            return dict(saved=True, replayed=False)
 
     def preview(self, key, mode, requested_version=None, requested_box=None):
         row = self.row(key)

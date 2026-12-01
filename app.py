@@ -750,8 +750,7 @@ def handler(studio, albums=None):
                     self.send_json(albums.launch('scan', body.get('path'), library_id=body.get('library'),
                                                refresh=body.get('refresh') is True))
                 elif albums and self.path == '/api/albums/choose':
-                    albums.choose(body)
-                    self.send_json({'saved': True})
+                    self.send_json(albums.choose(body))
                 elif albums and self.path == '/api/albums/export':
                     self.send_json(albums.launch('export', body['library']))
                 else:

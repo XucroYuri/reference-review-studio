@@ -126,7 +126,9 @@ async function api(action, params, payload) {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.error || '相册服务未能完成请求。');
+    const error = new Error(body.error || '相册服务未能完成请求。');
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -615,7 +617,7 @@ async function loadPane(pane, {page = pane.target, user = false, jump = false} =
         counts = {visible: result.visible, hidden: result.hidden};
         renderCounts();
       }
-      reconcileCards(pane.cards, result.items);
+      reconcileCards(pane, result.items);
       if (focusHeading) {
         const target = $(folded && !excluded.hidden ? 'excluded-label' : 'available-label');
         target.focus({preventScroll: true});
@@ -800,12 +802,14 @@ function makePhoto(row) {
   return view;
 }
 
-function reconcileCards(container, rows) {
+function reconcileCards(pane, rows) {
+  const container = pane.cards;
   const wanted = new Set();
   rows.forEach((row, index) => {
     const id = String(row.id);
     const view = views.get(id) || makePhoto(row);
     views.set(id, view);
+    view.page = pane.page;
     wanted.add(view.card);
     const previous = view.row;
     if (view.picks || view.cropSaving) row.crop_pick = previous.crop_pick;
@@ -818,7 +822,7 @@ function reconcileCards(container, rows) {
     }
     view.row = row;
     const draft = session.crops[view.key];
-    if (draft && !draft.stale && !cropDraft(view)) {
+    if (draft && !draft.stale && draft.version !== sourceVersion(view.row)) {
       draft.stale = true;
       scheduleSessionSave();
       renderCommands();
@@ -1052,7 +1056,7 @@ function sourceVersion(row) {
 
 function cropDraft(view) {
   const draft = session.crops[view.key];
-  return draft?.version === sourceVersion(view.row) ? draft : null;
+  return draft && (draft.request || draft.version === sourceVersion(view.row)) ? draft : null;
 }
 
 function savedCrop(row) {
@@ -1060,7 +1064,15 @@ function savedCrop(row) {
 }
 
 function sameCrop(first, second) {
-  return first.manual === second.manual && String(first.box) === String(second.box);
+  return first.manual === second.manual && JSON.stringify(first.box) === JSON.stringify(second.box);
+}
+
+function matchesCrop(row, crop) {
+  return sameCrop(savedCrop(row), crop) && (!('crop_pick' in crop) || Boolean(row.crop_pick) === crop.crop_pick);
+}
+
+function requestedCrop(request, after) {
+  return {...after, crop_pick: request.crop_pick ?? request.expected_crop.crop_pick};
 }
 
 function suggestedCrop(row) {
@@ -1161,15 +1173,19 @@ function renderEditor() {
   if (!editor || editor.mode !== 'edit') return;
   const {view, draft, source, saved} = editor;
   const changed = !sameCrop(draft, saved);
-  const sourceChanged = source.version !== sourceVersion(view.row);
-  const cropChanged = !sameCrop(saved, savedCrop(view.row));
+  const stored = cropDraft(view);
+  const request = stored?.request;
+  const sourceChanged = source.version !== sourceVersion(view.row) || (stored && stored.version !== source.version);
+  const cropChanged = !matchesCrop(view.row, request?.expected_crop || saved) &&
+    !(request && matchesCrop(view.row, requestedCrop(request, draft)));
   const saving = Boolean(view.cropSaving);
+  const locked = saving || Boolean(request);
   const ready = editor.mediaState === 'ready';
   const valid = ready && !sourceChanged;
   show(cropOutline, Boolean(draft.box && valid));
   show($('crop-ranges'), Boolean(draft.box));
   show($('editor-help'), Boolean(draft.box));
-  disable(cropHandle, saving);
+  disable(cropHandle, locked);
   if (draft.box) {
     const [x, y, side] = draft.box;
     const limits = [source.width - side, source.height - side, Math.min(source.width, source.height)];
@@ -1179,43 +1195,47 @@ function renderEditor() {
       if (input.max !== String(limits[index])) input.max = limits[index];
       if (input.value !== value) input.value = value;
       text(rangeValues[index], `${value} px`);
-      disable(input, !valid || saving || Number(input.max) === Number(input.min));
+      disable(input, !valid || locked || Number(input.max) === Number(input.min));
     }
     cropOutline.style.left = `${100 * x / source.width}%`;
     cropOutline.style.top = `${100 * y / source.height}%`;
     cropOutline.style.width = `${100 * side / source.width}%`;
     cropOutline.style.height = `${100 * side / source.height}%`;
   }
-  const hasDraft = Boolean(cropDraft(view));
+  const hasDraft = Boolean(stored);
   const canReset = draft.manual && (Boolean(view.row.auto_box) || (saved.manual && Object.hasOwn(view.row, 'auto_box')));
   show($('reset-box'), canReset);
-  disable($('reset-box'), !valid || saving);
+  disable($('reset-box'), !valid || locked);
   show($('discard-box'), hasDraft);
   disable($('discard-box'), saving);
-  text($('discard-box'), cropChanged ? '放弃草稿并载入最新方裁' : '放弃草稿');
+  text($('discard-box'), cropChanged || sourceChanged || request ? '放弃草稿并载入最新方裁' : '放弃草稿');
   show($('start-box'), !draft.box);
-  disable($('start-box'), !valid || saving);
-  disable($('save-box'), !valid || cropChanged || !changed || saving || Boolean(view.picks));
-  text($('save-box'), saving ? '正在保存…' : (editor.error ? '重试保存方裁' : '保存方裁'));
+  disable($('start-box'), !valid || locked);
+  const undo = session.cropUndos[view.key];
+  const undoPending = undo?.request && !undo.conflict;
+  disable($('save-box'), !valid || cropChanged || !changed || saving || undoPending || Boolean(stored?.conflict || view.picks));
+  text($('save-box'), saving ? '正在保存…' : (request || editor.error ? '重试保存方裁' : '保存方裁'));
   let status = '';
   if (view.picks) status = view.picks.error ? '请先返回图片卡片，处理未保存的选择。' : '正在保存训练图片选择…';
+  else if (undoPending) status = '请先返回图片卡片，重试撤销方裁。';
+  else if (request && !saving && !cropChanged && !sourceChanged && !stored.conflict) status = '上一次保存的结果尚未确认，请重试。';
   else if (!draft.box) status = view.row.crop_pick ? '保存后将移除方裁并取消选择。' : '这张图片没有自动方裁。';
   else if (hasDraft) status = draft.manual ? '方裁草稿已保留，保存后用于预览和导出。' : '已预览自动方裁，保存后生效。';
   else if (!saved.box) status = '已建议居中方裁，可以微调后保存。';
   text($('crop-status'), status);
   $('crop-status').toggleAttribute('data-draft', hasDraft);
-  let error = editor.error || '';
-  if (cropChanged) error = '已保存的方裁发生了变化。草稿仍保留，可放弃草稿并载入最新方裁。';
-  if (sourceChanged) error = '原图已更新。请关闭编辑器，再打开并检查新原图。';
+  let error = stored?.conflict || editor.error || '';
+  if (cropChanged) error = '已保存的方裁或选择发生了变化。草稿仍保留，可放弃草稿并载入最新方裁。';
+  if (sourceChanged) error = hasDraft ? '原图已更新。请放弃旧草稿并检查新原图。' : '原图已更新。请关闭编辑器，再打开并检查新原图。';
   text($('editor-error'), error);
 }
 
-function setCropDraft(draft, keepDraft = true) {
+function setCropDraft(draft) {
   const {view, source, saved} = editor;
   const hadDraft = Boolean(cropDraft(view));
   editor.draft = draft;
   editor.error = '';
-  if (!keepDraft || sameCrop(saved, draft)) delete session.crops[view.key];
+  if (sameCrop(saved, draft)) delete session.crops[view.key];
   else session.crops[view.key] = {...draft, base: saved, library: view.library, version: source.version};
   scheduleSessionSave();
   renderEditor();
@@ -1229,7 +1249,7 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)
 
 function adjustCrop(x, y, side, resize = false) {
   const {view, source, draft} = editor;
-  if (view.cropSaving || source.version !== sourceVersion(view.row) || editor.mediaState !== 'ready') return;
+  if (view.cropSaving || cropDraft(view)?.request || source.version !== sourceVersion(view.row) || editor.mediaState !== 'ready') return;
   const max = resize ? Math.min(source.width - x, source.height - y) : Math.min(source.width, source.height);
   side = clamp(side, 16, max);
   x = clamp(x, 0, source.width - side);
@@ -1240,7 +1260,7 @@ function adjustCrop(x, y, side, resize = false) {
 }
 
 function startCropDrag(event) {
-  if (!editor?.draft.box || editor.view.cropSaving || editor.drag || event.button !== 0) return;
+  if (!editor?.draft.box || editor.view.cropSaving || cropDraft(editor.view)?.request || editor.drag || event.button !== 0) return;
   event.preventDefault();
   const resize = event.target === cropHandle;
   (resize ? cropHandle : cropOutline).focus({preventScroll: true});
@@ -1272,32 +1292,63 @@ function cropKeys(event) {
 
 function renderCropUndo(view) {
   let undo = session.cropUndos[view.key];
-  if (undo && !view.cropSaving && (undo.version !== sourceVersion(view.row) || !sameCrop(undo.after, savedCrop(view.row)))) {
+  const request = undo?.request;
+  const atUndoTarget = request && !undo.conflict && matchesCrop(view.row, requestedCrop(request, undo.before));
+  if (undo && !view.cropSaving && (undo.version !== sourceVersion(view.row) || (!sameCrop(undo.after, savedCrop(view.row)) && !atUndoTarget))) {
     delete session.cropUndos[view.key];
     scheduleSessionSave();
     view.undoError = '方裁已发生变化。已保留当前方裁。';
     undo = null;
   }
-  const selectionChanged = undo && 'crop_pick' in undo.after && undo.after.crop_pick !== Boolean(view.row.crop_pick);
+  const selectionChanged = undo && !atUndoTarget && !matchesCrop(view.row, request?.expected_crop || undo.after);
   const busy = view.cropSaving === 'undo';
-  const label = busy ? '正在撤销…' : (view.undoError ? '重试撤销方裁' : '撤销方裁');
+  const label = busy ? '正在撤销…' : (request || view.undoError ? '重试撤销方裁' : '撤销方裁');
   show(view.undoCrop, Boolean(undo));
-  disable(view.undoCrop, !undo || Boolean(view.picks || view.cropSaving || selectionChanged));
+  disable(view.undoCrop, !undo || Boolean(view.picks || view.cropSaving || selectionChanged || cropDraft(view)?.request));
   text(view.undoCrop, label);
   describe(view.undoCrop, `${label} · ${view.name}`);
-  const message = selectionChanged ? '方裁的选用状态已更改。恢复原来的选择后可以撤销。' : (view.undoError || '');
+  const error = view.undoError || undo?.conflict || '';
+  const message = selectionChanged ? '方裁的选用状态已更改。恢复原来的选择后可以撤销。' : error;
   text(view.undoFeedback, message);
-  view.undoFeedback.toggleAttribute('data-error', Boolean(view.undoError));
+  view.undoFeedback.toggleAttribute('data-error', Boolean(error));
 }
 
-async function writeCrop(view, before, after, token) {
-  const patch = {box: after.manual ? after.box : null, expected_crop: before};
-  if (token) patch.media_version = token;
-  if ('crop_pick' in after) patch.crop_pick = after.crop_pick;
-  await writePhoto(view, patch);
+function cropRequest(view, before, after, token) {
+  const expected = {crop_pick: Boolean(view.row.crop_pick), ...before};
+  const payload = {id: view.row.id, request_id: crypto.randomUUID(), expected_crop: expected, box: after.manual ? after.box : null};
+  if (token) payload.media_version = token;
+  if ('crop_pick' in after) payload.crop_pick = after.crop_pick;
+  return payload;
+}
+
+async function writeCrop(view, record, before, after, token) {
+  if (record.request) {
+    // Read the photo from its last known page. A moved or missing row cannot confirm a write.
+    const {items} = await api('page', {library: view.library, album: view.album, page: view.page, hidden: Number(isFolded(view.row))});
+    const row = items.find(item => item.id === view.row.id && item.relative === view.row.relative);
+    if (!row) throw new Error('图片已移出当前页，请找到照片后重试。');
+    if (sourceVersion(row) !== record.version || (!matchesCrop(row, record.request.expected_crop) &&
+        !matchesCrop(row, requestedCrop(record.request, after)))) {
+      throw new Error('方裁或选择已在其他页面更新，请重新打开照片。');
+    }
+  } else {
+    record.request = cropRequest(view, before, after, token);
+    storeSession();
+  }
+  // The receipt distinguishes our committed write from an identical edit made in another tab.
+  try {
+    await api('choose', null, record.request);
+  } catch (error) {
+    if (error.status === 400 || error.status === 409) {
+      record.conflict = error.message;
+      storeSession();
+    }
+    throw error;
+  }
+  writeVersion++;
   view.row.box = after.box;
   view.row.manual_crop = after.manual;
-  if ('crop_pick' in patch) applySelectionChange(view, {crop_pick: patch.crop_pick});
+  if ('crop_pick' in after) applySelectionChange(view, {crop_pick: after.crop_pick});
 }
 
 async function undoSavedCrop(view) {
@@ -1309,7 +1360,7 @@ async function undoSavedCrop(view) {
   renderPhoto(view);
   renderCommands();
   try {
-    await writeCrop(view, undo.after, undo.before, undo.token);
+    await writeCrop(view, undo, undo.after, undo.before, undo.token);
     delete session.cropUndos[view.key];
     // This tab changed the saved baseline. Keep the user's unsaved geometry intact.
     const draft = cropDraft(view);
@@ -1318,13 +1369,13 @@ async function undoSavedCrop(view) {
     renderPhoto(view, true);
     announce(`已撤销 ${view.name} 的上一次方裁更改。`);
   } catch (error) {
-    view.undoError = `无法撤销方裁。${error.message}`;
+    view.undoError = `${undo.conflict ? '无法撤销方裁。' : '无法确认撤销结果。'}${error.message}`;
     if (view.library === library && view.album === album) reloadPhotoPages();
   } finally {
     view.cropSaving = false;
     renderPhoto(view);
     renderCommands();
-    if ('crop_pick' in undo.before && view.library === library) void loadAlbums();
+    if ((view.undoError || 'crop_pick' in undo.before) && view.library === library) void loadAlbums();
     pruneViews();
   }
 }
@@ -1337,7 +1388,7 @@ async function saveCrop() {
   const after = {manual: draft.manual, box: draft.box};
   // Clearing the only crop also clears its selection. Creating one must not later undo a new selection.
   if (!before.box || !after.box) {
-    before.crop_pick = Boolean(view.row.crop_pick);
+    before.crop_pick = cropDraft(view)?.request?.expected_crop.crop_pick ?? Boolean(view.row.crop_pick);
     after.crop_pick = false;
   }
   view.cropSaving = 'save';
@@ -1347,7 +1398,7 @@ async function saveCrop() {
   renderPhoto(view);
   renderCommands();
   try {
-    await writeCrop(view, before, after, source.token);
+    await writeCrop(view, cropDraft(view), before, after, source.token);
     session.cropUndos[view.key] = {before, after, version: source.version, token: source.token};
     view.undoError = '';
     delete session.crops[view.key];
@@ -1355,7 +1406,7 @@ async function saveCrop() {
     renderPhoto(view, true);
     announce(draft.manual ? '方裁已保存。' : '已恢复自动方裁。');
   } catch (error) {
-    edit.error = `方裁未保存。${error.message}`;
+    edit.error = `无法确认方裁保存结果。${error.message}`;
     if (editor !== edit) announce(edit.error, {error: true});
     if (view.library === library && view.album === album) reloadPhotoPages();
   } finally {
@@ -1364,7 +1415,7 @@ async function saveCrop() {
     if (!edit.error && editor === edit) closeEditor();
     renderEditor();
     renderCommands();
-    if ('crop_pick' in after && view.library === library) void loadAlbums();
+    if ((edit.error || 'crop_pick' in after) && view.library === library) void loadAlbums();
     pruneViews();
   }
 }
@@ -1451,8 +1502,12 @@ $('reset-box').addEventListener('click', () => {
   target.focus({preventScroll: true});
 });
 $('discard-box').addEventListener('click', () => {
-  editor.saved = savedCrop(editor.view.row);
-  setCropDraft(editor.saved.box ? editor.saved : suggestedCrop(editor.view.row), false);
+  const {view} = editor;
+  delete session.crops[view.key];
+  storeSession();
+  beginCrop();
+  renderPhoto(view);
+  renderCommands();
   (cropOutline.hidden ? $('close-editor') : cropOutline).focus({preventScroll: true});
 });
 $('save-box').addEventListener('click', saveCrop);
