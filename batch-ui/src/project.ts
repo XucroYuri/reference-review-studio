@@ -56,15 +56,17 @@ export function sampleLink(id: string) {
   return `/?item=${encodeURIComponent(id)}`;
 }
 
-function judgmentOf(rows?: ProjectPayload['ratings'][string]): Judgment {
-  const likeness = rows?.likeness;
-  if (likeness?.state === 'rated') {
-    if (likeness.score === 1) return 'yes';
-    if (likeness.score === 0) return 'no';
-  }
-  if (likeness?.state === 'pending') return 'undecided';
-  // Some imported projects contain a five-level judgment without a likeness row.
+function derivedPreference(rows?: ProjectPayload['ratings'][string]): number | null {
   const level = rows?.preference?.score;
+  if (level != null && Number.isInteger(level) && level >= 1 && level <= 5) return level;
+  const likeness = rows?.likeness;
+  if (!likeness || likeness.state === 'pending') return likeness ? 3 : null;
+  if (likeness.score === 1) return rows?.aesthetic?.score === 0 ? 2 : 1;
+  return rows?.aesthetic?.score === 0 ? 4 : 5;
+}
+
+function judgmentOf(rows?: ProjectPayload['ratings'][string]): Judgment {
+  const level = derivedPreference(rows);
   if (level === 1 || level === 2) return 'yes';
   if (level === 4 || level === 5) return 'no';
   return level === 3 ? 'undecided' : 'unmarked';

@@ -389,12 +389,12 @@ def build(spec, force=False, *, dry_run=False):
     if project:
         root = Path(project).resolve()
         source_paths.append(root)
+        # All project assets remain inputs even when this build excludes generated samples.
+        manifest = json.loads((root / 'project.json').read_text(encoding='utf-8'))
+        for item in manifest['items']:
+            values = [item['image'], *(ref['image'] for ref in item.get('references', []))]
+            source_paths.extend((root / value).resolve() for value in values)
         if generated_settings.get('include', True):
-            # Rebuilding must not remove rejected samples or reference images either.
-            manifest = json.loads((root / 'project.json').read_text(encoding='utf-8'))
-            for item in manifest['items']:
-                values = [item['image'], *(ref['image'] for ref in item.get('references', []))]
-                source_paths.extend((root / value).resolve() for value in values)
             generated_candidates = generated(project, generated_settings, skipped)
             candidates = generated_candidates + candidates
     if any(out == path or out in path.parents for path in source_paths):

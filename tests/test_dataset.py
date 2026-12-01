@@ -119,10 +119,12 @@ class DatasetTests(unittest.TestCase):
         (self.project / 'project.json').write_text(json.dumps(data))
         spec = copy.deepcopy(self.spec)
         spec['out'] = str(output)
-        with self.assertRaisesRegex(ValueError, '输出目录包含数据集输入'):
-            build(spec, force=True)
-        self.assertTrue(image.is_file())
-        self.assertTrue(reference.is_file())
+        for include in (True, False):
+            spec['generated']['include'] = include
+            with self.assertRaisesRegex(ValueError, '输出目录包含数据集输入'):
+                build(spec, force=True)
+            self.assertTrue(image.is_file())
+            self.assertTrue(reference.is_file())
 
     def test_build_filters_dedupes_and_writes_manifest(self):
         result = build(copy.deepcopy(self.spec))
