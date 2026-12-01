@@ -827,6 +827,12 @@ function reconcileCards(pane, rows) {
       scheduleSessionSave();
       renderCommands();
     }
+    if (draft?.conflict && draft.request && !view.picks && !view.cropSaving &&
+        draft.version === sourceVersion(row) && matchesCrop(row, draft.request.expected_crop)) {
+      delete draft.conflict;
+      if (editor?.view === view) editor.error = '';
+      storeSession();
+    }
     renderPhoto(view);
     if (container.children[index] !== view.card) container.insertBefore(view.card, container.children[index] || null);
     if (editor?.view === view) renderEditor();

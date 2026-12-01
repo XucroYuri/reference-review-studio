@@ -1,5 +1,6 @@
 """Album workflows against real previews, SQLite updates, and training export."""
 import json
+import os
 import re
 from urllib.parse import urlencode, urljoin
 
@@ -196,40 +197,123 @@ def verify_crop_recovery(page, card, library, row_id):
         pick.uncheck()
 
 
-def verify_competing_crop_recovery(page, card, library, row_id):
-    # A different tab writes exactly our intended crop. Its success cannot grant this tab an undo.
+def verify_conflicted_crop_recovery(page, card, albums, library, row_id):
     edit = card.locator('[data-edit-crop]')
+    undo = card.locator('[data-undo-crop]')
+    save = page.locator('#save-box')
+    error = page.locator('#editor-error')
+    initial = saved_album_row(page, library, row_id)
+    choose = urljoin(page.url, '/api/albums/choose')
+    original = {}
+
+    def external_crop(box, crop_pick=False):
+        response = page.request.post(choose, data={'id': row_id, 'box': box, 'crop_pick': crop_pick}, timeout=6000)
+        assert response.ok, response.text()
+
+    def stored_draft():
+        return page.evaluate('''id => Object.values(JSON.parse(sessionStorage.getItem('album-workspace')).crops)
+            .find(draft => draft.request?.request_id === id)''', original['request_id'])
+
+    def reopen_draft():
+        page.reload()
+        expect(edit).to_have_text('继续方裁草稿')
+        expect(undo).to_be_hidden()
+        edit.click()
+        expect(save).to_have_text('重试保存方裁')
+        assert box_values(page) == draft
+
+    def retry_save():
+        with page.expect_response(posted('albums/choose')) as event:
+            save.click()
+        response = event.value
+        assert response.request.post_data_json == original
+        return response
+
     edit.click()
     outline = page.locator('#crop-outline')
     expect(outline).to_be_visible()
     outline.press('ArrowRight')
     draft = box_values(page)
-    save = page.locator('#save-box')
 
-    def substitute_external_write(route):
-        external = dict(route.request.post_data_json)
-        del external['request_id']
-        response = route.fetch(post_data=external, timeout=6000)
-        assert response.ok, response.text()
+    def lose_rejected_response(route):
+        original.update(route.request.post_data_json)
+        # The same intended crop belongs to another tab, so our request must fail.
+        external_crop(draft)
+        response = route.fetch(timeout=6000)
+        assert response.status == 400, response.text()
         route.abort()
 
-    page.route('**/api/albums/choose', substitute_external_write, times=1)
+    page.route('**/api/albums/choose', lose_rejected_response, times=1)
     save.click()
-    expect(page.locator('#editor-error')).to_contain_text('无法确认')
-    with page.expect_response(posted('albums/choose')) as rejected:
-        save.click()
-    assert rejected.value.status == 400, rejected.value.text()
+    expect(error).to_contain_text('无法确认')
+    rejected = retry_save()
+    assert rejected.status == 400, rejected.text()
     expect(save).to_be_disabled()
-    expect(page.locator('#editor-error')).to_contain_text('其他页面更新')
-    assert box_values(page) == draft
+    expect(error).to_contain_text('其他页面更新')
     assert saved_album_row(page, library, row_id)['box'] == draft
-    page.keyboard.press('Escape')
-    expect(card.locator('[data-undo-crop]')).to_be_hidden()
-    edit.click()
-    expect(page.locator('#editor-error')).to_contain_text('其他页面更新')
-    page.locator('#discard-box').click()
-    expect(page.locator('#editor-error')).to_be_empty()
-    page.keyboard.press('Escape')
+
+    reopen_draft()
+    expect(save).to_be_disabled()
+    assert stored_draft()['conflict']
+
+    external_crop(None, crop_pick=True)
+    reopen_draft()
+    expect(save).to_be_disabled()
+    assert stored_draft()['conflict']
+
+    # Restore the expected automatic crop and selection against a new source revision.
+    external_crop(None)
+    path = albums.roots[0] / initial['relative']
+    stat = path.stat()
+
+    def set_source_mtime(mtime_ns):
+        os.utime(path, ns=(stat.st_atime_ns, mtime_ns))
+        with albums.connect() as conn:
+            conn.execute('UPDATE photos SET modified=? WHERE id=?', (path.stat().st_mtime_ns, row_id))
+
+    set_source_mtime(stat.st_mtime_ns + 2_000_000_000)
+    assert saved_album_row(page, library, row_id)['media_version'] != initial['media_version']
+    reopen_draft()
+    expect(error).to_contain_text('原图已更新')
+    expect(save).to_be_disabled()
+    assert stored_draft()['conflict']
+
+    set_source_mtime(stat.st_mtime_ns)
+    reopen_draft()
+    expect(save).to_be_enabled()
+    record = stored_draft()
+    assert record['request'] == original and 'conflict' not in record
+
+    competing_box = [50, 40, 160]
+
+    def compete_during_retry(route):
+        # The retry has read the restored row. Race its conditional write with an external edit.
+        external_crop(competing_box)
+        route.continue_()
+
+    page.route('**/api/albums/choose', compete_during_retry, times=1)
+    rejected = retry_save()
+    assert rejected.status == 400, rejected.text()
+    expect(save).to_have_text('重试保存方裁')
+    expect(save).to_be_disabled()
+    assert stored_draft()['conflict']
+    assert saved_album_row(page, library, row_id)['box'] == competing_box
+
+    external_crop(None)
+    reopen_draft()
+    expect(save).to_be_enabled()
+    response = retry_save()
+    assert response.ok, response.text()
+    assert response.json() == {'saved': True, 'replayed': False}
+    expect(page.locator('#editor')).to_be_hidden()
+    saved = saved_album_row(page, library, row_id)
+    assert saved['box'] == draft and saved['manual_crop']
+    with saved_post(page, 'albums/choose'):
+        undo.click()
+    expect(undo).to_be_hidden()
+    restored = saved_album_row(page, library, row_id)
+    for field in ('box', 'manual_crop', 'crop_pick', 'media_version'):
+        assert restored[field] == initial[field]
 
 
 def verify_selection(page, card, second, library, row_id):
@@ -450,7 +534,7 @@ def verify_albums(page, url, albums, library):
 
     no_auto_card = page.locator(f'#photos .album-photo[data-photo-id="{no_auto["id"]}"]')
     verify_crop_recovery(page, no_auto_card, library, no_auto['id'])
-    verify_competing_crop_recovery(page, second, library, next_id)
+    verify_conflicted_crop_recovery(page, second, albums, library, next_id)
 
     page.reload()
     expect(card.locator('input[data-pick="crop"]')).to_be_checked()
