@@ -70,7 +70,8 @@ class DatasetTests(unittest.TestCase):
                 meta.add_text('comment', 're-encoded')
                 image.save(self.project / 'near.png', pnginfo=meta)
         items = [dict(id='gen_a', image='a.png', title='绿色上衣 · 微笑', role='anran', batch='demo',
-                      seed=42, image_sha256='c' * 64, workflow_sha256='d' * 64, models=['x.safetensors']),
+                      seed=42, image_sha256=builder.digest(self.project / 'a.png'),
+                      workflow_sha256='d' * 64, models=['x.safetensors']),
                  dict(id='gen_b', image='b.png', title='红色上衣', role='anran', batch='demo'),
                  dict(id='gen_c', image='c.png', title='中性表情', role='anran', batch='demo'),
                  dict(id='gen_d', image='d.png', title='待判断', role='anran', batch='demo'),
@@ -145,6 +146,7 @@ class DatasetTests(unittest.TestCase):
         self.assertIn('reviewer', generated['gate'])
         self.assertEqual(generated['provenance']['batch'], 'demo')
         self.assertEqual(generated['provenance']['seed'], 42)
+        self.assertEqual(generated['provenance']['image_sha256'], generated['sha256'])
         self.assertEqual(generated['provenance']['workflow_sha256'], 'd' * 64)
         self.assertEqual(generated['provenance']['models'], ['x.safetensors'])
         for row in rows:
@@ -163,6 +165,93 @@ class DatasetTests(unittest.TestCase):
         self.assertIn('project.json', summary['inputs'])
         self.assertIn('reviews.sqlite3', summary['inputs'])
         self.assertEqual(len((out / 'skipped.jsonl').read_text(encoding='utf-8').splitlines()), 7)
+
+    def test_changed_generated_bytes_are_excluded_until_reviewed_bytes_return(self):
+        image = self.project / 'a.png'
+        original = image.read_bytes()
+        expected = builder.digest(image)
+        review_db = self.project / 'reviews.sqlite3'
+        history = review_db.read_bytes()
+        for seed, dedupe_enabled, require_likeness in ((7, True, True), (19, False, True), (41, False, False)):
+            with self.subTest(seed=seed, dedupe=dedupe_enabled, require_likeness=require_likeness):
+                texture(image, seed)
+                replacement = builder.digest(image)
+                self.assertNotEqual(replacement, expected)
+                spec = copy.deepcopy(self.spec)
+                spec['out'] = str(self.root / f'dataset-{seed}')
+                spec['dedupe']['enabled'] = dedupe_enabled
+                spec['generated']['require_likeness'] = require_likeness
+                preview = build(spec, dry_run=True)
+                self.assertEqual(preview['skipped']['image_sha256_mismatch'], 1)
+                self.assertFalse(Path(spec['out']).exists())
+                result = build(spec)
+                self.assertEqual(result['counts'], preview['counts'])
+                self.assertEqual(result['skipped'], preview['skipped'])
+                out = Path(result['out'])
+                rows = [json.loads(line) for line in (out / 'manifest.jsonl').read_text().splitlines()]
+                self.assertTrue(rows)
+                self.assertNotIn('gen:gen_a', {row['id'] for row in rows})
+                self.assertNotIn(replacement, {row['sha256'] for row in rows})
+                skipped = [json.loads(line) for line in (out / 'skipped.jsonl').read_text().splitlines()]
+                self.assertIn(dict(kind='generated', id='gen:gen_a', reason='image_sha256_mismatch',
+                                   expected_sha256=expected, actual_sha256=replacement), skipped)
+                self.assertEqual(builder.digest(image), replacement)
+
+        image.write_bytes(original)
+        out = Path(build(self.spec)['out'])
+        rows = [json.loads(line) for line in (out / 'manifest.jsonl').read_text().splitlines()]
+        self.assertEqual(next(row['sha256'] for row in rows if row['id'] == 'gen:gen_a'), expected)
+        self.assertEqual(review_db.read_bytes(), history)
+
+    def test_legacy_missing_and_invalid_generated_hashes_are_reported_separately(self):
+        actual = builder.digest(self.project / 'a.png')
+        cases = {
+            'legacy_absent': {},
+            'legacy_null': {'image_sha256': None},
+            'legacy_empty': {'image_sha256': ''},
+            'verified': {'image_sha256': actual.upper()},
+            'invalid_short': {'image_sha256': 'a' * 63},
+            'invalid_nonhex': {'image_sha256': 'z' * 64},
+            'invalid_type': {'image_sha256': []},
+            'missing_with_hash': {'image': 'missing.png', 'image_sha256': actual},
+            'missing_without_hash': {'image': 'missing.png'},
+        }
+        items = [{'id': item_id, 'image': 'a.png', **fields} for item_id, fields in cases.items()]
+        (self.project / 'project.json').write_text(json.dumps({'items': items}), encoding='utf-8')
+        write_ratings(self.project / 'reviews.sqlite3', [(item_id, 'likeness', 1, '', 'rated') for item_id in cases])
+        spec = dict(self.spec, generated={}, real={}, dedupe={'enabled': False})
+        preview = build(spec, dry_run=True)
+        self.assertEqual(preview['skipped'], {'invalid_image_sha256': 3, 'missing_file': 2})
+        self.assertEqual(preview['samples'], 4)
+        self.assertTrue(any('3 个' in warning and 'image_sha256' in warning for warning in preview['warnings']))
+        result = build(spec)
+        out = Path(result['out'])
+        summary = json.loads((out / 'summary.json').read_text())
+        self.assertEqual(summary['warnings'], preview['warnings'])
+        self.assertEqual(result['warnings'], preview['warnings'])
+        rows = [json.loads(line) for line in (out / 'manifest.jsonl').read_text().splitlines()]
+        self.assertEqual({row['id'] for row in rows}, {'gen:legacy_absent', 'gen:legacy_null', 'gen:legacy_empty', 'gen:verified'})
+        for row in rows:
+            with self.subTest(item=row['id']):
+                self.assertEqual(row['sha256'], actual)
+                expected = actual.upper() if row['id'] == 'gen:verified' else None
+                self.assertEqual(row['provenance'].get('image_sha256'), expected)
+
+    def test_generated_image_changed_after_measurement_cannot_publish(self):
+        out = Path(build(self.spec)['out'])
+        published = (out / 'manifest.jsonl').read_bytes()
+        image = self.project / 'a.png'
+        copy2 = shutil.copy2
+
+        def change_before_copy(source, target):
+            if Path(source) == image:
+                texture(image, 5)
+            return copy2(source, target)
+
+        with mock.patch.object(builder.shutil, 'copy2', side_effect=change_before_copy):
+            with self.assertRaisesRegex(ValueError, 'sha256 不匹配'):
+                build(self.spec, force=True)
+        self.assertEqual((out / 'manifest.jsonl').read_bytes(), published)
 
     def test_split_keeps_groups_whole(self):
         spec = copy.deepcopy(self.spec)

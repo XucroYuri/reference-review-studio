@@ -25,6 +25,7 @@ from tools.verify_dataset import verify
 
 SCHEMA = 1
 SPLITS = ('train', 'val')
+SHA256_PATTERN = re.compile(r'[0-9a-fA-F]{64}')
 
 
 def digest(path):
@@ -163,15 +164,20 @@ def generated(project, settings, skipped):
         decisions = ratings.get(item_id, {})
         reason = review_exclusion(item, decisions, settings, unstable)
         source = root / item['image']
+        expected = item.get('image_sha256')
         if not reason and not source.is_file():
             reason = 'missing_file'
+        if not reason and expected not in (None, '') and (
+                not isinstance(expected, str) or not SHA256_PATTERN.fullmatch(expected)):
+            reason = 'invalid_image_sha256'
         if reason:
             skipped.append(dict(kind='generated', id=item_id, reason=reason))
             continue
         likeness = decisions.get('likeness') or {}
         samples.append(dict(
             id=f'gen:{item_id}', source='generated', role=item.get('role', ''), group=f'generated|{item.get("role", "")}|{item.get("batch", "")}',
-            origin=str(source), caption=caption_for(item, caption_mode),
+            origin=str(source), expected_sha256=expected.lower() if expected else None,
+            caption=caption_for(item, caption_mode),
             provenance={key: item[key] for key in
                         ('seed', 'image_sha256', 'workflow_sha256', 'models', 'framing', 'applicability',
                          'batch', 'title', 'prompt', 'references') if item.get(key) not in (None, '', [])},
@@ -218,7 +224,7 @@ def real_samples(settings, inputs):
                 source = (path.parent / name).resolve()
                 if not source.is_file():
                     raise ValueError(f'{location} 文件不存在：{source}')
-                if expected not in (None, '') and (not isinstance(expected, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', expected)):
+                if expected not in (None, '') and (not isinstance(expected, str) or not SHA256_PATTERN.fullmatch(expected)):
                     raise ValueError(f'{location} 的 sha256 无效：{source}')
                 caption = template.format(album=album, note=record.get('note', ''), kind=kind, role=role)
                 samples.append(dict(
@@ -249,7 +255,11 @@ def measure(samples, skipped):
             continue
         expected = sample.get('expected_sha256')
         if expected and sample['sha256'] != expected:
-            raise ValueError(f'相册文件 sha256 不匹配：{source}（清单 {expected[:12]}，实际 {sample["sha256"][:12]}）')
+            if required:
+                raise ValueError(f'相册文件 sha256 不匹配：{source}（清单 {expected[:12]}，实际 {sample["sha256"][:12]}）')
+            skipped.append(dict(kind=sample['source'], id=sample['id'], reason='image_sha256_mismatch',
+                                expected_sha256=expected, actual_sha256=sample['sha256']))
+            continue
         try:
             sample['width'], sample['height'] = image_size(source)
             sample['bytes'] = source.stat().st_size
@@ -412,7 +422,14 @@ def build(spec, force=False, *, dry_run=False):
     reasons = dict(Counter(row['reason'] for row in skipped))
     counts = {name: sum(row['split'] == name for row in samples) for name in SPLITS}
     by_source = {source: sum(row['source'] == source for row in samples) for source in ('generated', 'real')}
-    result = dict(out=str(out), counts=counts, skipped=reasons, samples=len(samples), val_groups=split['val_groups'])
+    warnings = []
+    if Image is None:
+        warnings.append('未安装 Pillow，无法记录尺寸或检测近似重复')
+    unverified = sum(row['source'] == 'generated' and row['expected_sha256'] is None for row in samples)
+    if unverified:
+        warnings.append(f'{unverified} 个入选生成样片未记录 image_sha256，无法核对文件是否为评审时的图片')
+    result = dict(out=str(out), counts=counts, skipped=reasons, samples=len(samples),
+                  val_groups=split['val_groups'], warnings=warnings)
     if dry_run:
         return dict(result, dry_run=True, by_source=by_source)
     if project:
@@ -420,9 +437,6 @@ def build(spec, force=False, *, dry_run=False):
             path = root / name
             if path.is_file():
                 inputs[name] = digest(path)
-    warnings = []
-    if Image is None:
-        warnings.append('未安装 Pillow，无法记录尺寸或检测近似重复')
     summary = dict(schema=SCHEMA, created=datetime.now(timezone.utc).isoformat(timespec='seconds'),
                    warnings=warnings, spec=spec, inputs=inputs, skipped_count=len(skipped), skipped_reasons=reasons,
                    split=dict(val_fraction=split_settings.get('val_fraction', 0.1),

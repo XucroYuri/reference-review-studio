@@ -20,7 +20,7 @@
       <div class="album-top-actions">
         <label class="field theme-field" for="theme">
           <span>外观</span>
-          <select id="theme">
+          <select id="theme" data-theme-setting>
             <option value="auto">跟随系统</option>
             <option value="light">浅色</option>
             <option value="dark">深色</option>
@@ -45,6 +45,10 @@
       </div>
       <p id="root-config" class="quiet setup-note" hidden>启动时用 <code>--album-root</code> 授权原图目录。</p>
       <p id="model" class="quiet setup-note" hidden>启动时用 <code>--album-model</code> 指定 SCRFD 模型后即可扫描。</p>
+      <div id="legacy-drafts" class="legacy-drafts" hidden>
+        <p id="legacy-draft-description" class="quiet">旧版草稿缺少项目标识。可在下载的 JSON 中查阅标注和方裁记录。</p>
+        <a id="legacy-draft-download" class="button" download="album-drafts-legacy.json" aria-describedby="legacy-draft-description">下载旧版草稿</a>
+      </div>
       <details id="picker" hidden>
         <summary>扫描原图文件夹</summary>
         <div class="picker-body">
@@ -170,6 +174,7 @@
         </div>
       </div>
       <p id="crop-status" class="quiet" role="status"></p>
+      <p id="editor-error" class="editor-error" role="status"></p>
       <div class="album-actions editor-actions">
         <button id="start-box" type="button" class="button" hidden>设置手动方裁</button>
         <button id="discard-box" type="button" class="button" hidden>放弃草稿</button>
@@ -177,7 +182,6 @@
         <button id="save-box" type="button" class="button primary" disabled>保存方裁</button>
       </div>
     </div>
-    <p id="editor-error" class="editor-error" role="status"></p>
   </dialog>
 
   <template id="photo-template">
@@ -202,7 +206,7 @@
         <form class="note-form">
           <label class="field">
             <span>标注或折叠理由</span>
-            <textarea class="note-input" rows="2" maxlength="4000"></textarea>
+            <textarea class="note-input" name="note" rows="2" maxlength="4000" autocomplete="off"></textarea>
           </label>
           <div class="album-actions note-actions">
             <button data-save-note type="submit" class="button" disabled>保存标注</button>

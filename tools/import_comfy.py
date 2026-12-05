@@ -1,9 +1,11 @@
 """Create a local review project from ComfyUI SaveImage outputs and their PNG metadata."""
 import argparse
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 
@@ -29,7 +31,7 @@ MODEL_KEYS = {'ckpt_name', 'unet_name', 'lora_name', 'clip_name', 'vae_name'}
 
 def describe(file, output_root, input_root):
     image_bytes = file.read_bytes()
-    with Image.open(file) as img:
+    with Image.open(BytesIO(image_bytes)) as img:
         raw_prompt = img.info.get('prompt') or ''
         graph = json.loads(raw_prompt or '{}')
     names = [key for key, node in graph.items() if node.get('class_type') == 'SaveImage'
@@ -70,6 +72,29 @@ def describe(file, output_root, input_root):
     return result, file.relative_to(output_root).as_posix()
 
 
+def reimport_warning(existing, record, root):
+    expected = existing.get('image_sha256')
+    if expected in (None, ''):
+        return 'No recorded image_sha256 to verify the previously reviewed image.'
+    if not isinstance(expected, str) or expected.lower() != record['image_sha256']:
+        return ('PNG does not match the recorded image_sha256. Restore the reviewed PNG '
+                'or import the replacement under a different relative path.')
+    stored = root / existing['image']
+    if stored == Path(record['image']):
+        return None
+    # A different output root can contain the same relative name. The desk still serves the original path.
+    match = f'A matching PNG is at {record["image"]}.'
+    try:
+        if not stored.is_file():
+            return f'The recorded image is missing at {stored}. {match}'
+        actual = sha256(stored.read_bytes()).hexdigest()
+    except OSError as exc:
+        return f'Cannot read the recorded image at {stored} ({exc.strerror}). {match}'
+    if actual != record['image_sha256']:
+        return f'The image at {stored} differs from its recorded image_sha256. {match}'
+    return None
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--outputs', type=Path, required=True)
@@ -99,14 +124,20 @@ def main():
             print(f'Skip {file.name}: {exc}')
             skipped += 1
             continue
-        key = sha256('\n'.join([args.batch,args.role,name]).encode()).hexdigest()[:24]
+        key = sha256('\n'.join([args.batch, args.role, name]).encode()).hexdigest()[:24]
         if key not in items:
             items[key] = dict(record, id=key, batch=args.batch, role=args.role)
             added += 1
+            continue
+        warning = reimport_warning(items[key], record, root)
+        if warning:
+            print(f'Skip {name} (item {key}). {warning}', file=sys.stderr)
+            skipped += 1
     project['items'] = list(items.values())
-    temp = manifest.with_suffix('.tmp')
-    temp.write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding='utf-8')
-    temp.replace(manifest)
+    with TemporaryDirectory(prefix='.import-', dir=root) as staging:
+        temp = Path(staging) / manifest.name
+        temp.write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding='utf-8')
+        temp.replace(manifest)
     print(f'Imported {added} new items, skipped {skipped}; {len(items)} total')
 
 

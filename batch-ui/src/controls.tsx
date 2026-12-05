@@ -1,20 +1,12 @@
 import type { ComponentProps } from 'react';
 import { Slot } from '@radix-ui/react-slot';
-import { cva, type VariantProps } from 'class-variance-authority';
+const variants = { outline: '', ghost: 'quiet', primary: 'primary' };
 
-// Adapted from shadcn/ui's new-york-v4 Button. StudioUI supplies the control tokens.
-const buttonVariants = cva('button batch-button shrink-0', {
-  variants: {
-    variant: { outline: '', ghost: 'quiet', primary: 'primary' },
-    size: { default: '', icon: 'batch-icon' },
-  },
-  defaultVariants: { variant: 'outline', size: 'default' },
-});
-
-type ButtonProps = ComponentProps<'button'> & VariantProps<typeof buttonVariants> & { asChild?: boolean };
-export function Button({ asChild, variant, size, className, ...props }: ButtonProps) {
+type ButtonProps = ComponentProps<'button'> & { asChild?: boolean; variant?: keyof typeof variants; size?: 'icon' };
+export function Button({ asChild, variant = 'outline', size, className, ...props }: ButtonProps) {
   const Component = asChild ? Slot : 'button';
-  return <Component data-slot="button" className={buttonVariants({ variant, size, className })} {...props} />;
+  const classes = ['button batch-button', variants[variant], size === 'icon' && 'batch-icon', className];
+  return <Component className={classes.filter(Boolean).join(' ')} {...props} />;
 }
 
 export function Icon({ name, rotate }: { name: string; rotate?: 'up' | 'down' }) {

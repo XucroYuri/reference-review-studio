@@ -1,7 +1,10 @@
 :root {
   --album-gutter: clamp(12px, 2.5vw, 32px);
   --album-top-height: 63px;
+  scroll-padding-top: calc(var(--album-top-height) + 14px);
 }
+
+:root:has(#album-notice:not([hidden])) { scroll-padding-bottom: 76px; }
 
 body { min-height: 100vh; }
 
@@ -57,6 +60,15 @@ body { min-height: 100vh; }
 .album-selectors { display: grid; gap: 12px; }
 .setup-note { margin: 12px 0 0; }
 .album-sidebar code { overflow-wrap: anywhere; }
+.legacy-drafts {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+.legacy-drafts p { margin: 0; font-size: 13px; }
 
 #picker { margin-top: 14px; border-top: 1px solid var(--hairline); }
 :where(#picker, #excluded, .photo-note) > summary {
@@ -90,11 +102,7 @@ body { min-height: 100vh; }
 #album-count { margin: 5px 0 0; font-variant-numeric: tabular-nums; }
 .album-work-actions { display: grid; justify-items: end; gap: 6px; }
 #export-context { max-width: 35ch; margin: 0; font-size: 13px; text-align: end; }
-.album-work h3 {
-  margin: 0 0 10px;
-  font-size: 15px;
-  scroll-margin-top: calc(var(--album-top-height) + 14px);
-}
+.album-work h3 { margin: 0 0 10px; font-size: 15px; }
 .album-state {
   display: flex;
   flex-wrap: wrap;
@@ -189,8 +197,6 @@ body { min-height: 100vh; }
   object-fit: contain;
 }
 .preview-open img[data-pending] { opacity: 0; }
-.preview-swap { animation: preview-swap var(--duration-media) var(--ease-standard) both; }
-@keyframes preview-swap { from { opacity: 0; } to { opacity: 1; } }
 .preview-state {
   z-index: 1;
   display: grid;
@@ -258,7 +264,7 @@ body { min-height: 100vh; }
   border-radius: var(--radius);
   background: var(--surface);
 }
-#excluded summary { padding-inline: 12px; scroll-margin-top: calc(var(--album-top-height) + 14px); }
+#excluded summary { padding-inline: 12px; }
 .folded-body { padding: 0 6px 6px; }
 
 .album-notice {
@@ -286,19 +292,34 @@ body { min-height: 100vh; }
   padding: clamp(10px, 2vw, 17px);
   overflow: auto;
   overscroll-behavior: contain;
+  scroll-padding-block: 12px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--surface-solid);
   color: var(--ink);
   box-shadow: var(--shadow);
 }
-#editor[open] { animation: editor-enter var(--duration-surface) var(--ease-standard) both; }
-#editor::backdrop { background: var(--scrim); }
-@keyframes editor-enter {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: none; }
+#editor {
+  position: fixed; opacity: 0; translate: 0 6px; pointer-events: none;
+  transition: opacity var(--duration-exit) var(--ease-exit), translate var(--duration-exit) var(--ease-exit),
+    display var(--duration-exit) allow-discrete, overlay var(--duration-exit) allow-discrete;
+}
+#editor[open] {
+  opacity: 1; translate: none; pointer-events: auto;
+  transition: opacity var(--duration-feedback) var(--ease-standard), translate var(--duration-surface) var(--ease-spring);
+}
+#editor::backdrop {
+  opacity: 0; background: var(--scrim); pointer-events: none;
+  transition: opacity var(--duration-exit) var(--ease-exit), display var(--duration-exit) allow-discrete,
+    overlay var(--duration-exit) allow-discrete;
+}
+#editor[open]::backdrop { opacity: 1; pointer-events: auto; }
+@starting-style {
+  #editor[open] { opacity: 0; translate: 0 6px; }
+  #editor[open]::backdrop { opacity: 0; }
 }
 .editor-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.editor-bar > div { min-width: 0; }
 .editor-bar h2 { margin: 0; font-size: 17px; }
 .editor-bar p { margin: 2px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .editor-bar .icon { flex-shrink: 0; }
@@ -335,6 +356,8 @@ body { min-height: 100vh; }
   user-select: none;
 }
 #crop-outline:focus-visible { outline: 3px solid var(--accent); outline-offset: -4px; }
+#crop-outline[data-dragging='move'] { cursor: grabbing; }
+#crop-outline[data-dragging='resize'] { cursor: nwse-resize; }
 #crop-handle {
   position: absolute;
   inset: auto -2px -2px auto;
@@ -400,12 +423,14 @@ body { min-height: 100vh; }
   .album-sidebar h2 { margin-bottom: 7px; }
 }
 @media (max-height: 530px) and (orientation: landscape) {
+  :root { scroll-padding-top: 12px; }
   .album-top { position: static; }
   .album-sidebar { top: 10px; max-height: calc(100dvh - 20px); }
   #editor[data-mode='edit'] #editor-frame { --editor-max-height: 45svh; }
 }
 
 @media (max-width: 760px) {
+  :root { scroll-padding-top: 12px; }
   /* Scrolling a card into focus must not cover a job or its copy action. */
   .album-top { position: static; }
 }

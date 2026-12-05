@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 import json
+import random
 import re
 import shutil
 import statistics
@@ -137,11 +138,14 @@ def check(browser, url, count, args):
     errors = observe(page)
     page.goto(f'{url}/?item=sample%3A1%3A13')
     expect(page.locator('#shot-title')).to_contain_text('14')
+    page.get_by_role('button', name='筛选与设置').click()
+    page.locator('#batch').select_option(GROUPS[1])
+    page.keyboard.press('Escape')
     page.get_by_role('button', name='样片队列', exact=True).click()
     page.get_by_role('link', name='整理队列与批次').click()
     expect(page.get_by_role('heading', name='整理队列与批次')).to_be_visible()
     expect(page.locator('#detail-title')).to_have_text(GROUPS[1])
-    assert page.get_by_role('link', name='返回评审台').get_attribute('href') == '/?item=sample%3A1%3A13'
+    assert page.get_by_role('link', name='返回评审台').get_attribute('href') == '/?item=sample%3A1%3A13&from=batches'
     expect(page.locator('.gallery-count')).to_have_text('13–15 / 15 张')
     expect(page.locator('.preview a[aria-current=true]')).to_have_count(1)
     assert dom_order(page) == GROUPS
@@ -166,23 +170,30 @@ def check(browser, url, count, args):
     page.locator('[cmdk-input]').fill('沙发')
     expect(page.locator('[cmdk-item]')).to_have_count(1)
     violations = axe(page, 'Finder', args.axe)
+    page.locator('[cmdk-input]').fill('batch-')
+    expect(page.locator('[cmdk-item]')).to_have_count(0)
+    page.locator('[cmdk-input]').fill('沙发')
     page.keyboard.press('Enter')
     expect(page.locator('#detail-title')).to_have_text(GROUPS[5])
+    expect(page.locator('#detail-title')).to_be_focused()
     handle = page.get_by_role('button', name='拖动排序：未分批')
     handle.focus()
     page.keyboard.press('Space')
-    expect(page.locator('.border-beam')).to_have_count(1)
+    expect(page.locator('.batch-row[data-dragging=true]')).to_have_count(1)
+    beam = page.locator('.border-beam[data-can-drop=true]')
+    expect(beam).to_have_count(1)
+    assert beam.evaluate("node => getComputedStyle(node, '::after').animationName === 'pickup-beam' && getComputedStyle(node, '::after').animationIterationCount === '1'")
     expect(page.get_by_role('status').filter(has_text='目标位置，第 3 个')).to_have_count(1)
     page.keyboard.press('ArrowUp')
     expect(page.get_by_role('status').filter(has_text='目标位置，第 2 个')).to_have_count(1)
     page.keyboard.press('Space')
     settle_sort(page)
-    expect(page.get_by_role('button', name='撤销', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='撤销排序')).to_be_enabled()
     changed = GROUPS[:1] + ['', GROUPS[1]] + GROUPS[3:]
-    expect(page.get_by_role('button', name='撤销排序')).to_have_count(0)
+    expect(handle).to_be_focused()
     assert dom_order(page) == changed
     assert page.evaluate('(key) => JSON.parse(localStorage.getItem(key))', storage_key) == changed
-    page.get_by_role('button', name='撤销', exact=True).click()
+    page.get_by_role('button', name='撤销排序').click()
     settle_sort(page)
     assert dom_order(page) == GROUPS
     assert page.evaluate('(key) => localStorage.getItem(key)', storage_key) is None
@@ -197,7 +208,7 @@ def check(browser, url, count, args):
     page.get_by_role('button', name='恢复导入顺序').click()
     settle_sort(page)
     assert dom_order(page) == GROUPS
-    page.get_by_role('button', name='撤销', exact=True).click()
+    page.get_by_role('button', name='撤销排序').click()
     settle_sort(page)
     assert dom_order(page) == changed
     page.get_by_role('button', name='恢复导入顺序').click()
@@ -211,7 +222,7 @@ def check(browser, url, count, args):
     page.mouse.move(x, target['y'] + 20, steps=12)
     page.mouse.up()
     settle_sort(page)
-    expect(page.get_by_role('button', name='撤销', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='撤销排序')).to_be_enabled()
     assert dom_order(page) == changed
     view_batch(page, GROUPS[0]).click()
     expect(page.locator('.preview')).to_have_count(12)
@@ -253,6 +264,7 @@ def check(browser, url, count, args):
     print(f'{count} samples / {len(GROUPS)} groups, selection latency p50={statistics.median(latencies):.1f}ms p95={sorted(latencies)[-1]:.1f}ms, previews <= 12', flush=True)
     page.get_by_role('link', name='返回评审台').click()
     expect(page.locator('#shot-title')).to_contain_text('14')
+    expect(page.locator('#batch')).to_have_value(GROUPS[1])
     clean(errors)
     context.close()
 
@@ -341,6 +353,321 @@ def order_across_imports(browser, root):
         context.close()
 
 
+def blind_recheck(browser, root):
+    make_demo_project(root)
+    write_order_project(root, ['已完成', '待复核批次', '待复核批次'])
+    studio = app.Studio(root, recheck_rate=1)
+    studio.preference({'item': 'order:00', 'level': 1})
+    studio.preference({'item': 'order:00', 'level': 1, 'recheck': True})
+    studio.preference({'item': 'order:01', 'level': 1})
+    with serve_project(root, recheck_rate=1) as url:
+        context = browser.new_context(reduced_motion='reduce')
+        page = context.new_page()
+        errors = observe(page)
+        previous_score = 1
+
+        def legacy_snapshot(route):
+            response = route.fetch()
+            data = response.json()
+            if any(item['id'] == 'order:01' and item['recheck'] for item in data['items']):
+                assert 'order:01' not in data['ratings']
+                data['ratings']['order:01'] = {'preference': {'score': previous_score, 'state': 'rated'}}
+            route.fulfill(response=response, json=data)
+
+        page.route(re.compile(r'/api/project\?view=batches$'), legacy_snapshot)
+
+        def report(restore=False):
+            if restore:
+                with page.expect_response(lambda response: response.url.endswith('/api/project?view=batches')) as loaded:
+                    page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+                loaded.value.finished()
+                page.get_by_role('tab', name='图表').click()
+            else:
+                page.goto(f'{url}/batches')
+            expect(page.locator('#detail-title')).to_have_text('待复核批次')
+            chart = page.get_by_role('application', name='批次判断分布')
+            expect(chart).to_be_visible()
+            expect(chart.locator('.recharts-label-list text')).to_have_count(5 if page.locator('.preview-meta small').filter(has_text='待复核').count() else 4)
+            chart_text = chart.text_content()
+            page.get_by_role('tab', name='数据表').click()
+            table = page.get_by_role('table')
+            counts = dict(table.locator('tbody tr').evaluate_all('rows => rows.map(row => [row.cells[0].textContent, Number(row.cells[1].textContent)])'))
+            assert sum(counts.values()) == 2
+            return chart_text, counts
+
+        hidden = {'像': 0, '不像': 0, '已标待定': 0, '未判断': 1, '待复核': 1}
+        first = report()
+        assert first[1] == hidden
+        previous_score = 5
+        studio.preference({'item': 'order:01', 'level': previous_score})
+        assert report() == first
+        accepted = studio.preference({'item': 'order:01', 'level': 2, 'recheck': True})
+        assert report(restore=True)[1] == {'像': 1, '不像': 0, '已标待定': 0, '未判断': 1}
+        studio.undo({'item': 'order:01', 'undo_id': accepted['undo_id']})
+        assert report(restore=True) == first
+        clean(errors)
+        context.close()
+
+
+def order_properties(browser, url):
+    context = browser.new_context(viewport={'width': 1320, 'height': 900}, reduced_motion='reduce')
+    page = context.new_page()
+    errors = observe(page)
+    page.goto(f'{url}/batches')
+    expect(page.locator('.batch-row')).to_have_count(len(GROUPS))
+    key = page.request.get(f'{url}/api/project?view=batches').json()['project_key']
+    storage_key = f'review-batch-order:{key}'
+    stored = lambda: page.evaluate('(key) => JSON.parse(localStorage.getItem(key))', storage_key)
+    undo = page.get_by_role('button', name='撤销排序')
+    reset = page.get_by_role('button', name='恢复导入顺序')
+
+    # A gesture that ends outside the list cannot mutate order or create undo.
+    handle = page.get_by_role('button', name=f'拖动排序：{GROUPS[0]}')
+    source = handle.bounding_box()
+    detail = page.locator('#detail-title').bounding_box()
+    page.mouse.move(source['x'] + 15, source['y'] + 20)
+    page.mouse.down()
+    page.mouse.move(detail['x'] + 80, detail['y'] + 220, steps=12)
+    page.mouse.up()
+    expect(page.locator('.order-status')).to_have_text('批次顺序未更改。')
+    assert stored() is None and dom_order(page) == GROUPS
+    for cancel in ('Escape', 'Tab'):
+        handle.focus()
+        page.keyboard.press('Space')
+        expect(page.locator('.batch-row[data-dragging=true]')).to_have_count(1)
+        assert page.locator('.border-beam').evaluate("node => getComputedStyle(node, '::after').content === 'none'")
+        page.keyboard.press('ArrowDown')
+        page.keyboard.press(cancel)
+        expect(page.locator('.batch-row[data-dragging=true]')).to_have_count(0)
+        expect(handle).to_be_focused()
+        expect(undo).to_be_disabled()
+        assert stored() is None and dom_order(page) == GROUPS
+
+    # Exercise a one-step undo model over random moves, boundary no-ops and resets.
+    rng = random.Random(207)
+    saved = change = None
+    for step in range(24):
+        current = saved or GROUPS
+        action = rng.choice(('move', 'move', 'move', 'reset', 'undo'))
+        if action == 'move':
+            source = rng.randrange(len(current))
+            delta = rng.choice((-1, 1))
+            name = current[source] or '未分批'
+            page.get_by_role('button', name=f'{"上移" if delta < 0 else "下移"}：{name}').press('Enter')
+            target = source + delta
+            if 0 <= target < len(current):
+                next_order = current.copy()
+                next_order.insert(target, next_order.pop(source))
+                change, saved = (saved, next_order), next_order
+        elif action == 'reset':
+            reset.press('Enter')
+            if saved is not None:
+                change, saved = (saved, None), None
+        else:
+            undo.press('Enter')
+            if change:
+                saved, change = change[0], None
+        expected = saved or GROUPS
+        page.wait_for_function('names => JSON.stringify(Array.from(document.querySelectorAll(".batch-row"), row => row.dataset.batch)) === JSON.stringify(names)', arg=expected)
+        assert stored() == saved, (step, action, saved, stored())
+        assert len(expected) == len(set(expected)) == len(GROUPS)
+        assert set(expected) == set(GROUPS)
+        assert page.locator('#detail-title').text_content() == GROUPS[0]
+        assert undo.is_enabled() == (change is not None)
+
+    if reset.is_enabled():
+        reset.click()
+    page.get_by_role('button', name=f'下移：{GROUPS[0]}').click()
+    moved = [GROUPS[1], GROUPS[0], *GROUPS[2:]]
+    assert stored() == moved
+    page.get_by_role('button', name=f'下移：{GROUPS[0]}').press('Control+z')
+    expect(undo).to_be_disabled()
+    assert stored() is None and dom_order(page) == GROUPS
+
+    # Failed writes leave the last successful state and undo intact.
+    page.get_by_role('button', name=f'下移：{GROUPS[0]}').click()
+    page.evaluate('''key => {
+      const write = Storage.prototype.setItem;
+      window.restoreBatchStorage = () => { Storage.prototype.setItem = write; };
+      Storage.prototype.setItem = function(name, value) {
+        if (name === key && this === localStorage) throw new DOMException('Fixture quota', 'QuotaExceededError');
+        return write.call(this, name, value);
+      };
+    }''', storage_key)
+    page.get_by_role('button', name=f'下移：{GROUPS[0]}').click()
+    expect(page.locator('.order-status')).to_contain_text('未能保存批次顺序')
+    expect(undo).to_be_enabled()
+    assert stored() == moved and dom_order(page) == moved
+    page.evaluate('window.restoreBatchStorage()')
+
+    # A different tab invalidates both the in-progress drag and this tab's undo.
+    handle.focus()
+    page.keyboard.press('Space')
+    expect(page.locator('.batch-row[data-dragging=true]')).to_have_count(1)
+    page.keyboard.press('ArrowDown')
+    peer = context.new_page()
+    peer_errors = observe(peer)
+    peer.goto(f'{url}/batches')
+    peer.get_by_role('button', name='恢复导入顺序').click()
+    expect(page.locator('.order-status')).to_contain_text('已同步')
+    page.keyboard.press('Space')
+    expect(page.locator('.batch-row[data-dragging=true]')).to_have_count(0)
+    assert stored() is None and dom_order(page) == GROUPS
+    expect(undo).to_be_disabled()
+    page.reload()
+    expect(undo).to_be_disabled()
+    clean(errors)
+    clean(peer_errors)
+    context.close()
+
+
+def retry_and_lazy_chart(browser, url):
+    context = browser.new_context(reduced_motion='reduce')
+    page = context.new_page()
+    errors = observe(page)
+    project_requests = []
+    thumbnail = re.compile(r'/thumb/sample%3A0%3A0/output(?:\?retry=\d+)?$')
+
+    def load(route):
+        project_requests.append(route)
+        if len(project_requests) == 1:
+            route.fulfill(status=503, body='fixture')
+
+    page.route(re.compile(r'/api/project\?view=batches$'), load)
+    page.route(thumbnail, lambda route: route.continue_() if '?retry=' in route.request.url else route.fulfill(status=503, body='fixture'))
+    page.route('**/batches/assets/workspace-chart.js', lambda route: route.fulfill(status=503, body='fixture'))
+    page.goto(f'{url}/batches?item=sample%3A0%3A0')
+    retry = page.get_by_role('button', name='重试', exact=True)
+    expect(retry).to_be_enabled()
+    expect(page.get_by_role('link', name='返回评审台')).to_have_attribute('href', '/?item=sample%3A0%3A0&from=batches')
+    retry.press('Enter')
+    expect(retry).to_be_focused()
+    expect(retry).to_be_disabled()
+    assert len(project_requests) == 2
+    project_requests[1].continue_()
+    expect(page.get_by_role('heading', name='整理队列与批次')).to_be_focused()
+    expect(page.get_by_role('status').filter(has_text='图表未能载入')).to_be_visible()
+    page.get_by_role('tab', name='数据表').click()
+    expect(page.get_by_role('row', name='未判断 492 98.4%')).to_be_visible()
+    broken = page.get_by_role('button', name=re.compile('重试缩略图：'))
+    expect(broken).to_have_count(1)
+    broken.press('Enter')
+    expect(broken).to_have_count(0)
+    expect(page.locator('.preview a[aria-current=true]')).to_be_focused()
+    assert page.locator('.preview').first.locator('img').evaluate('img => img.complete && img.naturalWidth > 0')
+    console = errors[0]
+    failures = [message for message in console if message.startswith('Failed to load resource:') and '503' in message]
+    assert len(failures) == 3, console
+    console[:] = [message for message in console if message not in failures]
+    clean(errors)
+    context.close()
+
+
+def contextual_feedback(browser, url, args):
+    context = browser.new_context(viewport={'width': 1100, 'height': 410}, has_touch=True, reduced_motion='reduce')
+    page = context.new_page()
+    errors = observe(page)
+    assets = []
+    page.on('request', lambda request: assets.append(urlsplit(request.url).path))
+    page.goto(f'{url}/batches')
+    grid = page.locator('.workspace-grid')
+    expect(grid).to_be_visible()
+    assert len(grid.evaluate('node => getComputedStyle(node).gridTemplateColumns.split(" ")')) == 2
+    notice_asset = '/batches/assets/workspace-notice.js'
+    help_asset = '/batches/assets/workspace-help.js'
+    assert not {notice_asset, help_asset}.intersection(assets)
+
+    # Visible move button, off-screen result. Announce only the persistent status.
+    page.get_by_role('button', name=f'下移：{GROUPS[0]}').click()
+    status = page.locator('.order-status')
+    assert status.evaluate('node => node.getBoundingClientRect().top >= innerHeight')
+    toast = page.locator('[data-sonner-toast]')
+    expect(toast).to_have_text(status.text_content())
+    expect(toast).to_be_in_viewport()
+    assert toast.evaluate('node => Boolean(node.closest("[inert][aria-hidden=true]"))')
+    assert assets.count(notice_asset) == 1
+    status.scroll_into_view_if_needed()
+    expect(toast).to_have_count(0)
+    page.get_by_role('button', name='撤销排序').click()
+    expect(status).to_have_text('已撤销上一次排序。')
+    expect(toast).to_have_count(0)
+    assert dom_order(page) == GROUPS
+
+    page.set_viewport_size({'width': 320, 'height': 540})
+    assert len(grid.evaluate('node => getComputedStyle(node).gridTemplateColumns.split(" ")')) == 1
+    help_button = page.locator('.report-help summary')
+    panel = page.locator('.report-explanation')
+    help_button.press('Enter')
+    expect(panel).to_have_attribute('data-placement', re.compile('^(top|bottom)'))
+    expect(panel).to_be_in_viewport(ratio=1)
+    help_button.press('Escape')
+    expect(panel).to_be_hidden()
+    expect(help_button).to_be_focused()
+    help_button.tap()
+    expect(panel).to_have_attribute('data-placement', re.compile('^(top|bottom)'))
+    assert assets.count(help_asset) == 1
+    assert not axe(page, '320px category explanation', args.axe)
+    page.get_by_role('tab', name='数据表').tap()
+    expect(panel).to_be_hidden()
+    clean(errors)
+    context.close()
+
+
+def foreground_refresh(browser, url, root):
+    context = browser.new_context(reduced_motion='reduce')
+    page = context.new_page()
+    errors = observe(page)
+    fail = False
+    requests = []
+
+    def load(route):
+        requests.append(route.request.url)
+        if fail:
+            route.fulfill(status=503, body='fixture')
+        else:
+            route.continue_()
+
+    page.route(re.compile(r'/api/project\?view=batches$'), load)
+    page.goto(f'{url}/batches?item=sample%3A0%3A0')
+    page.get_by_role('tab', name='数据表').click()
+    expect(page.get_by_role('row', name='像 4 0.8%', exact=True)).to_be_visible()
+    page.get_by_role('button', name='下一页', exact=True).click()
+    expect(page.locator('.gallery-count')).to_have_text('13–24 / 500 张')
+    preview = page.locator('.preview').first.get_by_role('link')
+    preview.focus()
+    page.evaluate("window.galleryBeforeRefresh = document.querySelector('.gallery-track')")
+
+    studio = app.Studio(root)
+    studio.preference({'item': 'sample:0:13', 'level': 1})
+    fail = True
+    page.evaluate("dispatchEvent(new Event('blur')); dispatchEvent(new Event('focus')); dispatchEvent(new Event('focus'))")
+    expect(page.get_by_role('status').filter(has_text='未能更新批次')).to_be_visible()
+    expect(preview).to_be_focused()
+    expect(page.get_by_role('row', name='像 4 0.8%', exact=True)).to_be_visible()
+    assert len(requests) == 2
+
+    fail = False
+    page.get_by_role('button', name='重试', exact=True).press('Enter')
+    expect(page.get_by_role('row', name='像 5 1%', exact=True)).to_be_visible()
+    expect(page.locator('.gallery-count')).to_have_text('13–24 / 500 张')
+    expect(page.locator('#workspace-title')).to_be_focused()
+    assert page.evaluate("window.galleryBeforeRefresh === document.querySelector('.gallery-track')")
+    assert len(requests) == 3
+
+    studio.preference({'item': 'sample:0:13', 'level': 5})
+    preview.focus()
+    page.evaluate("dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); dispatchEvent(new Event('focus'))")
+    expect(page.get_by_role('row', name='不像 3 0.6%', exact=True)).to_be_visible()
+    expect(preview).to_be_focused()
+    assert len(requests) == 4
+    console = errors[0]
+    failures = [message for message in console if message.startswith('Failed to load resource:') and '503' in message]
+    assert len(failures) == 1, console
+    console[:] = [message for message in console if message not in failures]
+    clean(errors)
+    context.close()
+
+
 def mobile(browser, url, args):
     context = browser.new_context(viewport={'width': 375, 'height': 800}, has_touch=True,
                                   is_mobile=True, device_scale_factor=1, reduced_motion='reduce', color_scheme='dark')
@@ -374,6 +701,30 @@ def mobile(browser, url, args):
     page.get_by_role('tab', name='数据表').tap()
     expect(page.get_by_role('row', name='未判断 492 98.4%')).to_be_visible()
     page.get_by_role('tab', name='图表').tap()
+
+    def paginate_and_probe(name):
+        return page.get_by_role('button', name=name, exact=True).evaluate('''async button => {
+          button.click();
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return document.querySelector('.gallery-track').getAnimations().some(animation => animation.playState === 'running');
+        }''')
+
+    page.emulate_media(reduced_motion='no-preference')
+    assert paginate_and_probe('下一页')
+    page.emulate_media(reduced_motion='reduce')
+    page.wait_for_function("() => document.querySelector('.gallery-track').getAnimations().length === 0")
+    assert not paginate_and_probe('上一页')
+    expect(page.locator('.gallery-count')).to_have_text('1–12 / 500 张')
+    view_batch(page, GROUPS[0]).tap()
+    expect(page.locator('#detail-title')).to_be_focused()
+    page.get_by_role('link', name='返回批次顺序').tap()
+    expect(page.locator('#order-title')).to_be_focused()
+    view_batch(page, GROUPS[1]).tap()
+    expect(page.locator('#detail-title')).to_be_focused()
+    view_batch(page, GROUPS[0]).tap()
+    expect(page.locator('#detail-title')).to_be_focused()
+    page.set_viewport_size({'width': 320, 'height': 750})
+    assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
     assert not axe(page, 'Mobile dark reduced', args.axe)
     page.evaluate('window.scrollTo(0, 0)')
     if args.screenshots:
@@ -392,6 +743,8 @@ def one(browser, url):
     expect(view_batch(page, '合成示例')).to_have_attribute('aria-pressed', 'true')
     expect(page.get_by_role('button', name='拖动排序：合成示例')).to_have_count(0)
     expect(page.get_by_role('heading', name='判断分布')).to_be_visible()
+    expect(page.get_by_role('tab', name='数据表')).to_have_attribute('aria-selected', 'true')
+    assert page.evaluate("!performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/workspace-chart.js'))")
     expect(page.locator('.preview')).to_have_count(2)
     expect(page.get_by_role('group', name='滑动预览')).to_have_count(0)
     expect(page.locator('.gallery-count')).to_have_text('2 张')
@@ -417,10 +770,15 @@ def main():
         with serve_project(demo) as url:
             check(browser, url, count, args)
             mobile(browser, url, args)
+            order_properties(browser, url)
+            contextual_feedback(browser, url, args)
+            retry_and_lazy_chart(browser, url)
+            foreground_refresh(browser, url, demo)
         preference = create_preference_project(Path(tmp) / 'preference')
         with serve_project(preference) as url:
             preference_priority(browser, url)
         order_across_imports(browser, Path(tmp) / 'ordering')
+        blind_recheck(browser, Path(tmp) / 'blind')
         browser.close()
     print('Batch checks passed.', flush=True)
 

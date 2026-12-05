@@ -138,8 +138,73 @@ def verify_compact_comparison(page, *, touch=False):
     expect(page.locator('#stage')).to_have_attribute('data-view', 'gen')
 
 
+def verify_live_preferences(browser, demo_url, album_url, checked_page):
+    with checked_page(browser, color_scheme='light') as review:
+        review.goto(album_url)
+        review.locator('#open-filters').click()
+        album = review.context.new_page()
+        album.goto(f'{album_url}/albums')
+        setting = review.locator('#review-theme')
+        for choice in ('dark', 'light', 'auto'):
+            album.locator('#theme').select_option(choice)
+            expect(setting).to_have_value(choice)
+            expect(review.locator('html')).to_have_attribute('data-color', 'light' if choice == 'auto' else choice)
+        album.close()
+        review.bring_to_front()
+        review.keyboard.press('Escape')
+        for kind in ('value', 'region', 'media'):
+            review.emulate_media(reduced_motion='no-preference')
+            review.evaluate('''async kind => {
+                const node = document.querySelector('#counter-now');
+                const deadline = performance.now() + 2000;
+                let change;
+                while (!(change = StudioUI.animateChange(node, kind))) {
+                    if (performance.now() > deadline) throw Error('Motion preference did not update');
+                    await new Promise(requestAnimationFrame);
+                }
+                change.pause();
+                window.testMotionFinished = change.finished.then(() => true);
+                if (StudioUI.animateChange(node, kind) !== change) throw Error('Interrupted change restarted');
+            }''', kind)
+            review.emulate_media(reduced_motion='reduce')
+            assert review.evaluate('''() => Promise.race([window.testMotionFinished,
+                new Promise(resolve => setTimeout(() => resolve(false), 2000))])''')
+            expect(review.locator('#counter-now')).to_have_css('opacity', '1')
+
+    with checked_page(browser) as page:
+        page.add_init_script('''for (const key of ['localStorage', 'sessionStorage']) {
+            Object.defineProperty(window, key, {get() { throw new DOMException('Storage unavailable', 'SecurityError'); }});
+        }''')
+        page.goto(demo_url)
+        expect(page.locator('#zoom-output')).to_be_enabled()
+        page.locator('#open-palette').click()
+        expect(page.locator('#palette-input')).to_be_focused()
+        page.keyboard.press('Escape')
+        expect(page.locator('#open-palette')).to_be_focused()
+        page.keyboard.press('ArrowRight')
+        expect(page.locator('#counter-now')).to_have_text('2')
+    with checked_page(browser, reduced_motion='reduce') as page:
+        page.goto(demo_url)
+        for width, height in ((667, 320), (320, 400), (375, 700), (720, 460)):
+            page.set_viewport_size({'width': width, 'height': height})
+            page.locator('#open-inspector').click()
+            for key in (None, 'ArrowLeft', 'ArrowRight'):
+                if key:
+                    page.keyboard.press(key)
+                focused = page.locator('.chip:focus')
+                expect(focused).to_be_in_viewport()
+                assert focused.evaluate('''node => {
+                    const rect = node.getBoundingClientRect();
+                    return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+                }''')
+            page.keyboard.press('Escape')
+            expect(page.locator('#open-inspector')).to_be_focused()
+    print('  Live preferences, interrupted feedback, restricted storage and short-viewport focus passed', flush=True)
+
+
 def verify_matrix(browser, demo_url, album_url, axe_path, checked_page):
     audits = Audits(axe_path)
+    verify_live_preferences(browser, demo_url, album_url, checked_page)
     for (width, height), theme, motion in product(VIEWPORTS, THEMES, MOTIONS):
         label = f'{width}×{height} {theme} {motion}'
         deep = (width, theme, motion) in ((1440, 'light', 'no-preference'), (390, 'dark', 'reduce'))

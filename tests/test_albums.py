@@ -93,12 +93,45 @@ class CropTests(unittest.TestCase):
                      expected_crop=dict(manual=False, box=row['box']), box=[10, 10, 120])
         self.assertEqual(albums.choose(patch), {'saved': True, 'replayed': False})
         self.assertEqual(albums.choose(patch), {'saved': True, 'replayed': True})
+        self.assertEqual(albums.choose({**patch, 'project_key': albums.project_key}), {'saved': True, 'replayed': True})
+        with self.assertRaisesRegex(ValueError, '切换项目'):
+            albums.choose({**patch, 'project_key': 'different-project'})
         with self.assertRaisesRegex(ValueError, '重试标识'):
             albums.choose({**patch, 'box': [11, 10, 120]})
         albums.choose(dict(id=row['id'], box=[12, 10, 120]))
         with self.assertRaisesRegex(ValueError, '其他页面更新'):
             albums.choose(patch)
         self.assertEqual(albums.page(library, 'albumA', 0, False)['items'][0]['box'], [12, 10, 120])
+
+    def test_visibility_receipt_preserves_the_predecessor_and_unrelated_edits(self):
+        albums, _, library = self.make_albums()
+        original = albums.page(library, 'albumA', 0, False)['items'][0]
+        key = original['id']
+        states = ('auto', 'show', 'hide')
+        for before in states:
+            for after in (state for state in states if state != before):
+                with self.subTest(before=before, after=after):
+                    albums.choose(dict(id=key, visibility=before))
+                    request = dict(id=key, media_version=original['media_version'], expected_visibility=before,
+                                   visibility=after, request_id=f'move-{before}-{after}')
+                    self.assertFalse(albums.choose(request)['replayed'])
+                    albums.choose(dict(id=key, note='另一个编辑'))
+                    self.assertTrue(albums.choose(request)['replayed'])
+                    undo = dict(request, visibility=before, expected_visibility=after,
+                                request_id=f'undo-{before}-{after}')
+                    competing, = set(states) - {before, after}
+                    albums.choose(dict(id=key, visibility=competing))
+                    for rejected in (request, undo):
+                        with self.assertRaisesRegex(ValueError, '折叠状态'):
+                            albums.choose(rejected)
+                    self.assertEqual(albums.row(key)['visibility'], competing)
+                    albums.choose(dict(id=key, visibility=after))
+                    self.assertFalse(albums.choose(undo)['replayed'])
+                    self.assertTrue(albums.choose(undo)['replayed'])
+                    row = albums.row(key)
+                    self.assertEqual(row['visibility'], before)
+                    self.assertEqual(row['note'], '另一个编辑')
+                    self.assertEqual((row['crop_pick'], row['full_pick']), (original['crop_pick'], original['full_pick']))
 
     def test_export_manifest_carries_hashes_and_summary(self):
         if app.Image is None:

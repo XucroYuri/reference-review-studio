@@ -129,6 +129,7 @@ def desktop_header(board, section, prefix):
                      state=state)
     board.text('合成肖像演示', 300, 19, 680, 14, board['muted'], align='center')
     if section == 0:
+        board.button('搜索', 1006, 7, 72, target=overlay(prefix, 'search', 'center'), state='quiet')
         board.button('队列', 1082, 7, 72, target=overlay(prefix, 'queue', 'top-left'), state='quiet')
         board.button('筛选与设置', 1158, 7, 102, target=overlay(prefix, 'settings', 'top-right'), state='quiet')
     board.rule(0, 57, WIDTH)
@@ -155,9 +156,8 @@ def review(board, prefix, sample=0, status=None, judged=None):
     board.button('详情', 1176, 619, 80, target=overlay(prefix, 'details', 'top-right'), state='quiet')
     board.rule(0, 672, WIDTH)
     undo = f'{prefix}saved-{judged}' if status == 'reason' else f'{prefix}review-{judged}'
-    board.button('撤销', 914, 680, 76, target=undo if status else None,
-                 state='default' if status else 'disabled')
     if status:
+        board.button('撤销', 914, 680, 76, target=undo)
         text = {'saved': f'已保存偏好 2 · {SAMPLES[judged][0]}', 'reason': '已补充原因',
                 'dimension': '已保存维度评分'}[status]
         board.rect('保存反馈', 278, 678, 424, 45, board['surface-solid'], board['hairline'], 10)
@@ -179,7 +179,7 @@ def review(board, prefix, sample=0, status=None, judged=None):
 def panel(board, prefix, kind, sample=0):
     w = board.width
     titles = {'dimensions': '维度', 'details': '详情', 'queue': '队列',
-              'settings': '筛选与设置', 'reason': '补充不喜欢的原因'}
+              'settings': '筛选与设置', 'reason': '补充不喜欢的原因', 'search': '搜索样片或命令'}
     board.text(titles[kind], 24, 19, w - 104, 22, weight=650)
     board.button('关闭', w - 82, 13, 62, target=('close',), state='quiet')
     board.rule(0, 67, w)
@@ -189,7 +189,6 @@ def panel(board, prefix, kind, sample=0):
         for index, reason in enumerate(REASONS, 1):
             board.button(reason, x, 117, 122, target=f'{prefix}reason-saved-{sample}', key=str(index))
             x += 130
-        board.button('无原因', 674, 117, 98, target=('close',), state='quiet')
     elif kind == 'dimensions':
         names = ['面部特征', '胸肩与上身比例', '腰腹与胯部比例', '腿部比例', '姿势与动作', '表情与视线',
                  '服装与配饰', '视图与取景', '场景与光线', '技术瑕疵', '提示词整体一致性']
@@ -201,6 +200,11 @@ def panel(board, prefix, kind, sample=0):
             board.button(str(score), 196 + 50 * score, 250, 44, target=prefix + 'dimension-rated')
         board.button('不适用', 512, 250, 84, target=prefix + 'dimension-rated')
         board.button('采用 AI', 608, 250, 96, target=prefix + 'dimension-rated', state='selected')
+    elif kind == 'search':
+        board.text('全身', 24, 80, w - 48, 16)
+        for index, (label, _) in enumerate(SAMPLES):
+            if '全身' in label:
+                board.button(label, 24, 114 + index * 50, w - 48, target=f'{prefix}review-{index}', state='quiet')
     elif kind == 'queue':
         for index, (label, asset) in enumerate(SAMPLES):
             y = 84 + index * 90
@@ -331,10 +335,10 @@ def crop_editor(board, prefix, adjusted=False, crop=False, original=False):
 
 def mobile(board):
     w = board.width
-    board.button('样片评审', 12, 8, 108, state='selected')
-    board.button('原图相册', 124, 8, 108, state='quiet')
-    board.button('队列', 237, 8, 55, state='quiet')
-    board.button('设置', 297, 8, 78, state='quiet')
+    board.button('样片评审', 12, 8, 84, state='selected')
+    board.button('原图相册', 100, 8, 84, state='quiet')
+    for i, label in enumerate(('搜索', '队列', '设置')):
+        board.button(label, 220 + i * 54, 8, 50, state='quiet')
     board.rule(0, 60, w)
     board.text('虚构角色 · 室外光线', 13, 72, 120, 12, board['muted'])
     board.text('庭院 · 全身', 13, 92, w - 26, 23, weight=650)
@@ -346,7 +350,6 @@ def mobile(board):
     board.button('维度', 271, 598, 49, state='quiet')
     board.button('详情', 323, 598, 55, state='quiet')
     board.rule(0, 649, w)
-    board.button('撤销', 311, 656, 66, state='disabled')
     for index, (label, detail) in enumerate(PREFERENCES):
         x = 11 + 74 * index
         board.rect(label, x, 709, 70, 83, board['surface'], board['hairline'], 10)
@@ -379,7 +382,7 @@ def prototype_boards(colors, prefix=''):
     review(add('dimension-rated', '已保存维度评分'), prefix, 0, 'dimension', 0)
     for key, title, width, height in [
         ('dimensions', '维度评分', 772, 316), ('details', '样片详情', 414, HEIGHT),
-        ('queue', '样片队列', 420, HEIGHT), ('settings', '筛选与设置', 399, HEIGHT),
+        ('search', '搜索样片或命令', 540, 225), ('queue', '样片队列', 420, HEIGHT), ('settings', '筛选与设置', 399, HEIGHT),
     ]:
         panel(add(key, title, width, height, overlay=True), prefix, key)
     for level in (1, 3, 4, 5):

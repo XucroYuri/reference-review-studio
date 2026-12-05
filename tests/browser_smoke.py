@@ -297,6 +297,16 @@ def verify_blind_recheck(page, url):
     pill = page.locator('#recheck-pill')
     expect(pill).to_be_visible()
     expect(verdict(page, 4)).to_have_attribute('aria-pressed', 'false')
+    page.locator('#open-filters').click()
+    preference = page.locator('#preference-filter')
+    for level in range(1, 6):
+        preference.select_option(str(level))
+        expect(page.locator('#counter-total')).to_have_text('0')
+    preference.select_option('recheck')
+    expect(page.locator('#counter-total')).to_have_text('1')
+    preference.select_option('')
+    page.keyboard.press('Escape')
+    stage_ready(page, 1)
     set_auto_advance(page, False)
     with saved_post(page, 'preference'):
         page.keyboard.press('4')
@@ -514,6 +524,93 @@ def verify_review_failures(page, url):
     assert GROUP.isdisjoint(rows(page))
 
 
+def verify_review_state_properties(page, url):
+    page.add_init_script("localStorage.setItem('review-auto-advance', 'off')")
+    held = []
+    def hold_reference(route):
+        if unquote(urlsplit(route.request.url).path) == '/media/demo:02/0':
+            held.append(route)
+        else:
+            route.continue_()
+    page.route('**/media/**', hold_reference)
+    page.goto(url)
+    stage_ready(page, 1)
+    first = verdict(page, 2)
+    first.focus()
+    page.keyboard.press('ArrowRight')
+    wait_routings(page, held)
+    expect(page.locator('#stage')).to_have_attribute('aria-busy', 'true')
+    expect(page.locator('#counter-now')).to_have_text('1')
+    expect(page.locator('#shot-title')).to_contain_text('绿色上衣')
+    expect(first).to_be_disabled()
+    expect(first).to_be_focused()
+    for request in held:
+        request.continue_()
+    stage_ready(page, 2)
+    expect(first).to_be_focused()
+    page.unroute('**/media/**', hold_reference)
+    page.keyboard.press('ArrowLeft')
+    stage_ready(page, 1)
+
+    page.route('**/api/preference', lambda request: request.fulfill(status=503, json={'error': '合成保存失败'}), times=1)
+    page.keyboard.press('2')
+    retry = page.locator('#toast-action')
+    expect(retry).to_have_text('重试')
+    page.keyboard.press('ArrowRight')
+    stage_ready(page, 2)
+    for level in (1, 4, 3):
+        with saved_post(page, 'preference'):
+            page.keyboard.press(str(level))
+        expect(retry).to_be_visible()
+        expect(page.locator('#toast-text')).to_contain_text('绿色上衣')
+    with saved_post(page, 'preference'):
+        retry.click()
+    assert rows(page, FIRST)['preference']['score'] == 2
+    assert rows(page, SECOND)['preference']['score'] == 3
+    page.keyboard.press('ArrowLeft')
+    stage_ready(page, 1)
+    for level in (5, 1):
+        if level != 5:
+            with saved_post(page, 'preference'):
+                page.keyboard.press('2')
+        page.locator('#toast-reason').click()
+        assert page.request.post(url + '/api/preference', data={'item': FIRST, 'level': level, 'project_key': api(page, '/api/project')['project_key']}).ok
+        with page.expect_response(posted('preference')) as result:
+            page.keyboard.press('1')
+        assert result.value.status == 409
+        expect(verdict(page, level)).to_have_attribute('aria-pressed', 'true')
+        expect(retry).to_be_hidden()
+        assert rows(page, FIRST)['preference']['score'] == level
+
+
+def verify_filtered_queue_focus(page, url):
+    page.add_init_script("localStorage.setItem('review-auto-advance', 'off')")
+    page.goto(url)
+    stage_ready(page, 1)
+    page.locator('#open-filters').click()
+    page.locator('#preference-filter').select_option('unmarked')
+    page.keyboard.press('Escape')
+    for steps in (1, 3, 12):
+        title = page.locator('#shot-title').text_content()
+        held = []
+        page.route('**/api/preference', lambda route: held.append(route), times=1)
+        page.keyboard.press('5')
+        wait_routings(page, held)
+        queue = open_queue(page, title)
+        for _ in range(steps):
+            page.keyboard.press('ArrowDown')
+        before = page.evaluate('''() => {
+            window.focusedQueueSample = document.activeElement;
+            return Number(window.focusedQueueSample.dataset.index);
+        }''')
+        with saved_post(page, 'preference'):
+            held.pop().continue_()
+        expect(queue.locator(f'.queue-item[data-index="{before - 1}"]')).to_be_focused()
+        assert page.evaluate('document.activeElement === window.focusedQueueSample')
+        page.keyboard.press('Escape')
+        stage_ready(page, 1)
+
+
 def compact_preview(page, screenshot):
     page.set_viewport_size({'width': 390, 'height': 844})
     assert_geometry(page, '.verdict')
@@ -549,6 +646,12 @@ def run_engine(browser, args):
                 with checked_page(browser, viewport=desktop) as page:
                     verify_review_failures(page, long_url)
                 print('  Review navigation and save recovery passed', flush=True)
+                properties = make_demo_project(root / 'properties')
+                with serve_project(properties) as properties_url, checked_page(browser, viewport=desktop) as page:
+                    verify_review_state_properties(page, properties_url)
+                with checked_page(browser, viewport=desktop) as page:
+                    verify_filtered_queue_focus(page, long_url)
+                print('  Media, independent retries, concurrent reasons and filtered queue properties passed', flush=True)
                 with checked_page(browser, viewport=desktop) as page:
                     verify_albums(page, long_url, albums, library)
                 print('  Album workflow passed', flush=True)

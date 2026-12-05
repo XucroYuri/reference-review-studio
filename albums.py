@@ -67,6 +67,7 @@ def inspect(path, detector, blur_threshold):
 class Albums:
     def __init__(self, project, roots=(), model=None):
         self.project = project
+        self.project_key = sha256(str(project.resolve()).encode()).hexdigest()[:20]
         self.roots = tuple(Path(p).expanduser().resolve(strict=True) for p in roots)
         if any(not p.is_dir() for p in self.roots):
             raise ValueError('Album roots must be directories')
@@ -121,7 +122,7 @@ class Albums:
             libraries = [dict(r) for r in c.execute('SELECT id,name FROM libraries ORDER BY name')]
             jobs = [dict(r) for r in c.execute('''SELECT id,library,kind,state,done,total,detail FROM jobs
                 WHERE rowid IN (SELECT MAX(rowid) FROM jobs GROUP BY library,kind) ORDER BY rowid DESC''')]
-        return dict(libraries=libraries, jobs=jobs, roots_count=len(self.roots),
+        return dict(project_key=self.project_key, libraries=libraries, jobs=jobs, roots_count=len(self.roots),
                     model_ready=bool(self.model and self.model.is_file()))
 
     def launch(self, kind, library, library_id=None, **options):
@@ -264,6 +265,11 @@ class Albums:
         return row
 
     def choose(self, data):
+        if 'project_key' in data:
+            if data['project_key'] != self.project_key:
+                raise ValueError('当前地址已切换项目，请刷新页面。草稿仍保留在原项目')
+            # Scope the write without changing fingerprints for existing receipts.
+            data = {key: value for key, value in data.items() if key != 'project_key'}
         token = data.get('request_id')
         if token is not None and (not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', token)):
             raise ValueError('无效的重试标识')
@@ -275,8 +281,16 @@ class Albums:
             if not row:
                 raise ValueError('图片尚未完成预处理')
             version = f"{row['modified']:x}-{row['size']:x}"
-            def crop_state(current):
-                return dict(media_version=f"{current['modified']:x}-{current['size']:x}",
+            moving = 'expected_visibility' in data
+            move_conflict = '图片的折叠状态已在其他页面更新，请重新检查照片'
+            if moving and (data.keys() - {'id', 'request_id', 'media_version', 'visibility', 'expected_visibility'}
+                           or 'visibility' not in data or data['expected_visibility'] not in ('auto', 'show', 'hide')):
+                raise ValueError('无效的移图请求')
+
+            def receipt_state(current):
+                if moving:
+                    return dict(media_version=version, visibility=current['visibility'])
+                return dict(media_version=version,
                             manual=bool(current['override_box']),
                             box=json.loads(current['override_box'] or current['box'] or 'null'),
                             crop_pick=bool(current['crop_pick']))
@@ -285,11 +299,13 @@ class Albums:
                 if receipt:
                     if receipt['fingerprint'] != fingerprint:
                         raise ValueError('重试标识已用于不同操作')
-                    if crop_state(row) != json.loads(receipt['result']):
-                        raise ValueError('方裁或选择已在其他页面更新，请重新打开照片')
+                    if receipt_state(row) != json.loads(receipt['result']):
+                        raise ValueError(move_conflict if moving else '方裁或选择已在其他页面更新，请重新打开照片')
                     return dict(saved=True, replayed=True)
             if 'media_version' in data and data['media_version'] != version:
                 raise ValueError('原图已更新，请重新打开这张照片')
+            if moving and data['expected_visibility'] != row['visibility']:
+                raise ValueError(move_conflict)
             if 'expected_crop' in data:
                 expected = data['expected_crop']
                 if not isinstance(expected, dict) or type(expected.get('manual')) is not bool or 'box' not in expected:
@@ -321,7 +337,7 @@ class Albums:
             if token is not None:
                 saved = conn.execute('SELECT * FROM photos WHERE id=?', (row['id'],)).fetchone()
                 conn.execute('INSERT INTO album_requests(request_id,fingerprint,result) VALUES(?,?,?)',
-                             (token, fingerprint, json.dumps(crop_state(saved), ensure_ascii=False)))
+                             (token, fingerprint, json.dumps(receipt_state(saved), ensure_ascii=False)))
             return dict(saved=True, replayed=False)
 
     def preview(self, key, mode, requested_version=None, requested_box=None):
