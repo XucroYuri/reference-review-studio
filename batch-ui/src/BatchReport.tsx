@@ -1,63 +1,86 @@
+import { lazy, memo, Suspense, useEffect, useId, useRef, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
-import * as InfoTooltip from '@radix-ui/react-tooltip';
-import { Bar, BarChart, CartesianGrid, LabelList, Rectangle, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Button, Icon } from './controls';
+import { Icon } from './controls';
 import { judgments, type Batch } from './project';
 
-const explanation = '已标待定包含可选样片。未判断表示尚无总体标记。';
+// Table-only sessions never fetch Recharts. A missing chunk leaves the data accessible.
+const Chart = lazy(() => import('./BatchChart').catch(() => ({ default: () => (
+  <p className="chart-unavailable" role="status">图表未能载入。可切换到数据表，或<a href={location.href}>重新加载页面</a>。</p>
+) })));
 
-export function BatchReport({ batch }: { batch: Batch }) {
+const explanation = '已标待定包含可选样片。未判断表示尚无总体标记。待复核样片将在复核完成后计入对应类别。';
+
+function ReportHelp() {
+  const id = useId();
+  const root = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const details = root.current;
+    if (!open || !details) return;
+    const trigger = details.querySelector('summary')!;
+    const panel = details.querySelector('p')!;
+    let active = true;
+    let release: (() => void) | undefined;
+    import('./positionHelp').then(({ positionHelp }) => {
+      if (active) release = positionHelp(trigger, panel);
+    }).catch(() => { /* The native disclosure remains readable with CSS positioning. */ });
+    function dismiss(event: Event) {
+      if (!details!.contains(event.target as Node)) details!.open = false;
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      details!.open = false;
+      trigger.focus({ preventScroll: true });
+    }
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    details.addEventListener('keydown', escape);
+    return () => {
+      active = false;
+      release?.();
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      details.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+  return <details className="report-help" ref={root} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="button quiet batch-icon" aria-label="判断类别说明" aria-controls={id} aria-describedby={open ? id : undefined}>
+      <Icon name="info" />
+    </summary>
+    <p id={id} className="report-explanation">{explanation}</p>
+  </details>;
+}
+export interface JudgmentPoint { label: string; count: number; fill: string; percent: string }
+
+export const BatchReport = memo(function BatchReport({ batch }: { batch: Batch }) {
+  const [view, setView] = useState<string | null>(null);
   const total = batch.samples.length;
-  const data = judgments.map(({ key, color, label }) => ({ label, count: batch.counts[key], fill: color }));
+  const data = judgments.filter(({ key }) => key !== 'recheck' || batch.counts.recheck > 0)
+    .map(({ key, color, label }) => ({ label, count: batch.counts[key], fill: color,
+      percent: `${Math.round(batch.counts[key] * 1000 / total) / 10}%` }));
+  const mode = view ?? (data.filter(point => point.count > 0).length > 1 ? 'chart' : 'table');
   return (
-    <Tabs.Root className="report" role="group" defaultValue="chart" aria-labelledby="report-title">
+    <Tabs.Root className="report" role="group" value={mode} onValueChange={setView} aria-labelledby="report-title">
       <div className="panel-heading report-heading">
         <div className="report-label">
           <h3 id="report-title">判断分布</h3>
-          <InfoTooltip.Root>
-            <InfoTooltip.Trigger asChild>
-              <Button variant="ghost" size="icon" className="report-help" aria-label="判断类别说明"><Icon name="info" /></Button>
-            </InfoTooltip.Trigger>
-            <InfoTooltip.Portal><InfoTooltip.Content sideOffset={6} collisionPadding={12} className="title-tooltip">{explanation}</InfoTooltip.Content></InfoTooltip.Portal>
-          </InfoTooltip.Root>
+          <ReportHelp />
         </div>
         <Tabs.List className="report-tabs" aria-label="判断分布显示方式">
-          <Tabs.Trigger value="chart">图表</Tabs.Trigger><Tabs.Trigger value="table">数据表</Tabs.Trigger>
+          <Tabs.Trigger value="chart" onClick={() => setView('chart')}>图表</Tabs.Trigger>
+          <Tabs.Trigger value="table" onClick={() => setView('table')}>数据表</Tabs.Trigger>
         </Tabs.List>
       </div>
       <Tabs.Content value="chart" className="report-content">
-        <div className="report-chart">
-          <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 170 }}>
-            <BarChart data={data} margin={{ left: 0, right: 0, top: 19, bottom: 0 }}
-              accessibilityLayer title="批次判断分布" desc="用左右方向键浏览每类数量与占比，或切换到数据表。">
-              <CartesianGrid vertical={false} stroke="var(--hairline)" strokeDasharray="3 5" />
-              <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval={0} tick={{ fill: 'var(--muted)', fontSize: 12 }} />
-              <YAxis type="number" domain={[0, total]} ticks={total > 1 ? [0, Math.floor(total / 2), total] : [0, 1]}
-                width={Math.max(28, String(total).length * 8 + 9)} tickLine={false} axisLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} />
-              <Tooltip isAnimationActive={false} cursor={{ fill: 'var(--stage)' }}
-                content={({ active, activeIndex }) => {
-                  const point = data[Number(activeIndex)];
-                  if (!active || !point) return null;
-                  return <div className="chart-tooltip" role="status"><strong>{point.label}</strong> {point.count} 张 · {percent(point.count, total)}</div>;
-                }} />
-              <Bar dataKey="count" name="样片" maxBarSize={68} radius={[5, 5, 0, 0]} isAnimationActive={false} shape={<Rectangle />}>
-                <LabelList dataKey="count" position="top" fill="var(--ink)" fontSize={12} offset={6} />
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        <Suspense fallback={<p role="status" className="chart-loading">正在载入图表…</p>}><Chart data={data} total={total} /></Suspense>
       </Tabs.Content>
       <Tabs.Content value="table" className="report-content">
         <table className="report-table">
           <caption className="sr-only">{explanation}</caption>
           <thead><tr><th scope="col">判断</th><th scope="col">样片数</th><th scope="col">占比</th></tr></thead>
-          <tbody>{data.map(({ label, count }) => <tr key={label}><th scope="row">{label}</th><td>{count}</td><td>{percent(count, total)}</td></tr>)}</tbody>
+          <tbody>{data.map(({ label, count, percent }) => <tr key={label}><th scope="row">{label}</th><td>{count}</td><td>{percent}</td></tr>)}</tbody>
         </table>
       </Tabs.Content>
     </Tabs.Root>
   );
-}
-
-function percent(count: number, total: number) {
-  return `${Math.round(count * 1000 / total) / 10}%`;
-}
+});

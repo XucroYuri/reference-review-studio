@@ -13,6 +13,7 @@ const thumb = item => `/thumb/${encodeURIComponent(item.id)}/output`;
 
 let project = null;
 let items = [];
+let itemPositions = new Map();
 let index = 0;
 let active = null;
 let refIndex = 0;
@@ -41,6 +42,7 @@ let toastTimer = null;
 let toastRetry = null;
 let toastPersistent = false;
 let toastReason = null;
+let allowDeparture = false;
 
 /* ---------- local data helpers ---------- */
 
@@ -56,8 +58,6 @@ const autoOf = (item, dim) => project?.auto?.[item?.id]?.[dim];
 const applicable = (item, dim) => item?.applicability?.[dim] !== false;
 const blindActive = item => Boolean(item === active && blind && item?.recheck);
 const reviewerName = () => $('reviewer').value.trim();
-const likenessOf = (item, preview) => localOf(item, 'likeness', preview);
-const aestheticOf = (item, preview) => localOf(item, 'aesthetic', preview);
 const AESTHETIC_REASONS = ['显老', '表情改变', '皱纹/肤质', '妆造/风格', '其他'];
 const PREFERENCE_LABELS = {1: '很像 · 喜欢', 2: '有些像 · 不喜欢', 3: '有点儿像 · 可选', 4: '不够像 · 不喜欢', 5: '完全不像 · 很不喜欢'};
 const preferenceOf = (item, preview) => localOf(item, 'preference', preview);
@@ -75,19 +75,13 @@ function humanNote(item, dim) {
 }
 
 function derivedPreference(item, preview = true) {
-  const row = preferenceOf(item, preview);
-  if (row && Number.isInteger(row.score) && row.score >= 1 && row.score <= 5) return row.score;
-  const likeness = likenessOf(item, preview);
-  if (!likeness || likeness.state === 'pending') {
-    return likeness ? 3 : null;
-  }
-  if (likeness.score === 1) return aestheticOf(item, preview)?.score === 0 ? 2 : 1;
-  return aestheticOf(item, preview)?.score === 0 ? 4 : 5;
+  return StudioUI.preferenceLevel(preferenceOf(item, preview), localOf(item, 'likeness', preview), localOf(item, 'aesthetic', preview));
 }
 
-function judgedCount() {
-  return project.items.filter(item => derivedPreference(item, false) !== null).length;
-}
+// Initialize from committed rows, then adjust only when that item's decision changes.
+let markedCount = 0;
+let pendingRechecks = 0;
+const marked = item => !item.recheck && derivedPreference(item, false) !== null;
 
 /* ---------- feedback ---------- */
 
@@ -102,7 +96,7 @@ function setStatus(text, options = {}) {
 
 function toast(text, options = {}) {
   if (openPanel === 'inspector') $('panel-status').textContent = text;
-  if (!options.persist && toastPersistent) {
+  if (!options.replace && !options.persist && toastPersistent) {
     setStatus(text);
     return;
   }
@@ -111,10 +105,13 @@ function toast(text, options = {}) {
   toastRetry = options.action?.run || null;
   toastReason = options.reason?.run || null;
   $('panel-retry').hidden = !(options.error && options.action);
+  if (!$('panel-retry').hidden) $('panel-retry').textContent = options.action.label;
   const node = $('toast');
-  $('toast-text').textContent = text;
-  $('toast-text').title = text;
-  node.classList.toggle('error', Boolean(options.error));
+  const message = $('toast-text');
+  StudioUI.setText(message, text, true);
+  message.title = text;
+  message.classList.toggle('error', Boolean(options.error));
+  StudioUI.setOpen(message, true);
   for (const [button, action] of [[$('toast-action'), options.action], [$('toast-reason'), options.reason]]) {
     if (!action && button === document.activeElement) focusWorkspace();
     button.hidden = !action;
@@ -133,6 +130,7 @@ function hideToast() {
   const node = $('toast');
   if (node.contains(document.activeElement)) focusWorkspace();
   StudioUI.setOpen(node, false);
+  StudioUI.setOpen($('toast-text'), false);
 }
 
 /* ---------- surfaces ---------- */
@@ -148,7 +146,7 @@ function focusWorkspace() {
     control.focus({ preventScroll: true });
     if (document.activeElement === control) return;
   }
-  const fallback = [...document.querySelectorAll('.verdict')].find(button => !button.disabled) || $('open-filters');
+  const fallback = (judgmentReady() && verdictButtons[0]) || $('open-filters');
   fallback?.focus({ preventScroll: true });
 }
 
@@ -158,8 +156,8 @@ function togglePanel(name) {
 }
 
 function showPanel(name, trigger = document.activeElement) {
-  if (!active && (name === 'info' || name === 'inspector')) return;
-  if (name === 'inspector' && !judgmentReady()) return;
+  if (name === 'info' && (!active || loadedItem !== active || imageState.main === 'loading')) return;
+  if (name === 'inspector' && (!judgmentReady() || $('open-inspector').hidden)) return;
   cancelAdvance();
   if (aestheticOpen) closeReasonBar(false);
   if (!openPanel && trigger instanceof HTMLElement && $('workspace').contains(trigger)) panelReturnFocus = trigger;
@@ -177,7 +175,7 @@ function showPanel(name, trigger = document.activeElement) {
   } else if (name === 'palette') {
     openPalette();
   } else if (name === 'inspector') {
-    $('panel-status').textContent = '';
+    $('panel-status').textContent = $('status').textContent || (!$('toast-text').inert ? $('toast-text').textContent : '');
     renderChips();
   } else if (name === 'info') {
     renderInfo();
@@ -213,6 +211,7 @@ let stageRequest;
 let referenceRequest;
 let loadingNotice;
 let loadedItem;
+let displayedBlind = false;
 let loadedRef;
 let prefetch;
 
@@ -235,20 +234,26 @@ async function readImage(url, signal) {
 }
 
 function showImage(slot, image) {
-  const previous = slot.querySelector('.loaded');
-  for (const child of slot.children) {
-    if (child !== previous) child.remove();
-  }
-  if (!image) {
-    slot.replaceChildren();
+  if (!image) { slot.replaceChildren(); return; }
+  const previous = slot.lastElementChild;
+  if (previous?.src === image.src) return;
+  previous?.classList.remove('loaded');
+  previous?.setAttribute('aria-hidden', 'true');
+  image.className = 'loaded';
+  if (slot.childElementCount >= 3) {
+    slot.replaceChildren(image);
     return;
   }
-  previous?.classList.remove('loaded');
-  image.className = 'loaded';
   slot.append(image);
   const motion = StudioUI.animateChange(image, 'media');
   if (motion && previous) motion.finished.then(() => previous.remove(), () => previous.remove());
   else previous?.remove();
+}
+
+// A brief image load should not blur a control the reviewer is using.
+function gate(button, disabled) {
+  button.disabled = disabled && document.activeElement !== button;
+  button.setAttribute('aria-disabled', String(disabled));
 }
 
 function judgmentReady() {
@@ -261,18 +266,22 @@ function updateImageReady() {
   $('stage').setAttribute('aria-busy', String(loading));
   $('zoom-output').disabled = active !== loadedItem || imageState.main !== 'ready';
   $('zoom-reference').disabled = active !== loadedItem || !active?.references?.length || imageState.ref !== 'ready';
-  $('open-inspector').disabled = !ready;
-  $('open-info').disabled = !active;
-  $('previous-ref').disabled = $('next-ref').disabled = active !== loadedItem;
+  gate($('open-inspector'), !ready);
+  if (loadedItem === active) $('open-inspector').hidden = !active || !availableDimensions(active).length;
+  gate($('open-info'), !active || loadedItem !== active || imageState.main === 'loading');
+  for (const id of ['previous-ref', 'next-ref']) gate($(id), active !== loadedItem || imageState.main === 'loading');
   renderDock();
 }
 
 function showStageError() {
   const failed = imageState.main === 'error' || imageState.ref === 'error';
-  $('stage-error').hidden = !failed;
+  StudioUI.setOpen($('stage-error'), failed);
   if (!failed) return;
-  $('stage-error-text').textContent = imageState.main === 'error' ? '样片图片读不到。可以重新加载或查看下一张。' : '参考图读不到。可以换一张参考图或重新加载。';
-  $('stage-skip').hidden = index >= items.length - 1;
+  const canSkip = index < items.length - 1;
+  const otherReference = (active?.references?.length || 0) > 1;
+  $('stage-error-text').textContent = imageState.main === 'error'
+    ? '样片加载失败。请检查原文件是否被移动或更换。' : `参考图加载失败。${otherReference ? '也可以切换参考图。' : ''}`;
+  $('stage-skip').hidden = !canSkip;
 }
 
 async function renderStage({ retryFocus = null } = {}) {
@@ -281,7 +290,7 @@ async function renderStage({ retryFocus = null } = {}) {
   stageRequest?.abort();
   referenceRequest?.abort();
   clearTimeout(loadingNotice);
-  if (!retryFocus) $('stage-error').hidden = true;
+  if (!retryFocus) StudioUI.setOpen($('stage-error'), false);
   if (!item) {
     imageState.item = null;
     imageState.main = 'idle';
@@ -305,7 +314,7 @@ async function renderStage({ retryFocus = null } = {}) {
   imageState.main = 'loading';
   imageState.ref = refs.length ? 'loading' : 'ready';
   if (loadedItem) {
-    $('empty').hidden = true;
+    StudioUI.setOpen($('empty'), false);
     loadingNotice = setTimeout(() => showEmpty(`正在载入第 ${index + 1} 张画面…`), 160);
   } else {
     showEmpty('正在载入画面…');
@@ -317,20 +326,22 @@ async function renderStage({ retryFocus = null } = {}) {
   ]);
   if (signal.aborted) return;
   clearTimeout(loadingNotice);
-  $('empty').hidden = true;
+  StudioUI.setOpen($('empty'), false);
   stage.classList.remove('void');
   loadedItem = item;
   loadedRef = reference ? currentRef : null;
   refIndex = currentRef;
   imageState.main = main ? 'ready' : 'error';
   imageState.ref = !refs.length || reference ? 'ready' : 'error';
+  if (main) main.alt = `样片 · ${item.title || item.id}`;
+  if (reference) reference.alt = referenceLabel(refs[currentRef]?.label, currentRef, refs.length);
   showImage($('slot-main'), main);
   showImage($('slot-ref'), reference);
   $('frame-ref').hidden = !refs.length;
   stage.querySelector('.stage-inner').classList.toggle('single', !refs.length);
   $('ref-controls').hidden = refs.length < 2;
-  $('shot-title').textContent = item.title || item.id;
-  $('batch-label').textContent = [item.role, item.batch].filter(Boolean).join(' · ');
+  StudioUI.setText($('shot-title'), item.title || item.id, true);
+  StudioUI.setText($('batch-label'), [item.role, item.batch].filter(Boolean).join(' · '));
   $('batch-label').hidden = !$('batch-label').textContent;
   updateRecheck();
   updateReferenceView();
@@ -339,6 +350,7 @@ async function renderStage({ retryFocus = null } = {}) {
   $('stage-retry').removeAttribute('aria-disabled');
   showStageError();
   updateImageReady();
+  renderCounter(true);
   if (retryWasFocused && !openPanel) {
     const recovered = retryFocus === 'ref' ? $('zoom-reference') : $('zoom-output');
     if (!recovered.disabled) recovered.focus({ preventScroll: true });
@@ -354,12 +366,13 @@ function showEmpty(text, label = '', action = null) {
   $('empty-action').hidden = !label;
   $('empty-action').textContent = label;
   emptyAction = action;
-  $('empty').hidden = false;
+  StudioUI.setOpen($('empty'), true);
 }
 
 function updateRecheck() {
   const pill = $('recheck-pill');
-  const visible = loadedItem === active && blindActive(active);
+  if (loadedItem === active) displayedBlind = blindActive(active);
+  const visible = displayedBlind;
   if (visible && pill.hidden) StudioUI.animateChange(pill, 'value');
   pill.hidden = !visible;
 }
@@ -387,15 +400,16 @@ function referenceCaption() {
 function updateReferenceView() {
   const refs = loadedItem?.references?.length || 0;
   const showReference = Boolean(refs && compact.matches && compactView === 'ref');
+  const compare = $('compare');
+  const focused = document.activeElement;
+  const unavailable = !compact.matches || !refs;
+  if (unavailable && focused === compare) $('next-sample').focus({ preventScroll: true });
+  compare.hidden = unavailable;
   $('stage').dataset.view = showReference ? 'ref' : 'gen';
-  if (document.activeElement?.closest(showReference ? '#frame-main' : '#frame-ref') && compact.matches) {
-    $('compare').focus({ preventScroll: true });
-  }
+  if (!unavailable && focused?.closest(showReference ? '#frame-main' : '#frame-ref')) compare.focus({ preventScroll: true });
   $('frame-main').inert = showReference;
   $('frame-ref').inert = !refs || (compact.matches && !showReference);
-  $('compare').hidden = !compact.matches || !refs;
-  $('compare').setAttribute('aria-pressed', String(showReference));
-  $('compare').textContent = showReference ? '看样片' : '看参考图';
+  StudioUI.setText(compare, showReference ? '看样片' : '看参考图');
 }
 
 function switchCompactView(view) {
@@ -406,7 +420,7 @@ function switchCompactView(view) {
 async function selectReference(position) {
   const item = active;
   const total = item?.references?.length || 0;
-  if (total < 2 || item !== loadedItem) return;
+  if (total < 2 || item !== loadedItem || imageState.main === 'loading') return;
   const target = ((position % total) + total) % total;
   if (target === refIndex && imageState.ref === 'ready') return;
   cancelAdvance();
@@ -420,6 +434,7 @@ async function selectReference(position) {
   if (controller.signal.aborted) return;
   if (image) {
     loadedRef = target;
+    image.alt = referenceLabel(item.references[target]?.label, target, total);
     showImage($('slot-ref'), image);
   } else if (loadedRef !== null) {
     refIndex = loadedRef;
@@ -443,11 +458,14 @@ function cycleReference(delta = 1) {
 
 /* ---------- preference dock ---------- */
 
+const verdictButtons = [...document.querySelectorAll('.verdict[data-preference]')];
+
 function renderDock() {
-  const level = blindActive(active) ? null : derivedPreference(active);
-  for (const button of document.querySelectorAll('.verdict[data-preference]')) {
-    button.setAttribute('aria-pressed', String(Number(button.dataset.preference) === level));
-    button.disabled = !judgmentReady();
+  const ready = judgmentReady();
+  const level = loadedItem && !displayedBlind ? derivedPreference(loadedItem) : null;
+  for (const [i, button] of verdictButtons.entries()) {
+    button.setAttribute('aria-pressed', String(i + 1 === level));
+    gate(button, !ready);
   }
   updateReviewFeedback();
 }
@@ -474,7 +492,8 @@ function openReasonBar(item, row) {
   const bar = $('aesthetic-bar');
   bar.querySelector('.aesthetic-title').textContent = `不喜欢的原因 · ${item.title || item.id}`;
   for (const button of bar.querySelectorAll('[data-reason]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.reason === (row.note || '')));
+    button.hidden = !button.dataset.reason && !row.note;
+    button.setAttribute('aria-pressed', String(Boolean(button.dataset.reason) && button.dataset.reason === row.note));
   }
   StudioUI.setOpen(bar, true);
   const choice = row.note ? bar.querySelector('[data-reason][aria-pressed="true"]') : bar.querySelector('[data-reason]');
@@ -496,8 +515,8 @@ function confirmReason(reason) {
   if (!aestheticOpen) return;
   const { item, row } = aestheticOpen;
   closeReasonBar();
-  if (!reasonAvailable(item, row) || (row.note || '') === reason) return;
-  return savePreference(item, 2, { reason, reasonRow: row });
+  if (!reasonAvailable(item, row)) return;
+  return savePreference(item, 2, { reason: reason === row.note ? '' : reason, reasonRow: row });
 }
 
 function savePreference(item, level, { reason = '', recheck = false, reasonRow = null } = {}) {
@@ -506,6 +525,10 @@ function savePreference(item, level, { reason = '', recheck = false, reasonRow =
     item: item.id, level, reason, reviewer, recheck,
     autofill: (level === 1 || level === 2) && !reasonRow && !recheck && $('auto-fill').checked,
   };
+  if (reasonRow) {
+    payload.reason_for = reasonRow.note || '';
+    payload.reason_revision = project.reason_revisions[item.id] ?? 0;
+  }
   const row = (score, note = '') => ({ score, note, reviewer, source: 'human', state: score === null ? 'pending' : 'rated' });
   let preview = { preference: null, likeness: null, aesthetic: null };
   if (level !== null) {
@@ -539,12 +562,14 @@ function cancelAdvance() {
 
 async function postReview(path, payload) {
   const response = await fetch(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, project_key: project.project_key }),
   });
   const result = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(result?.error || `HTTP ${response.status}`);
     error.uncertain = response.status >= 500;
+    error.projectChanged = result?.code === 'project_changed';
+    if (response.status === 409 && result?.current?.item === payload.item) error.current = result.current;
     throw error;
   }
   if (!result?.rows || typeof result.recheck !== 'boolean') throw new TypeError('服务返回的记录无效');
@@ -575,7 +600,13 @@ function editsOverlap(first, second) {
   return first.item === second.item && Object.keys(reviewPreview(first)).some(dim => Object.hasOwn(reviewPreview(second), dim));
 }
 
+function guardUnload(event) {
+  if (!allowDeparture) { event.preventDefault(); event.returnValue = true; }
+}
+
 function updateReviewStatus() {
+  if (inflight || failedReviews.size) window.addEventListener('beforeunload', guardUnload);
+  else window.removeEventListener('beforeunload', guardUnload);
   setStatus(inflight > 1 ? `保存中 · ${inflight}` : inflight ? '保存中…' : '', { persist: Boolean(inflight) });
   refreshUndoControl();
 }
@@ -647,6 +678,7 @@ async function runReview(job, queue) {
   } catch (error) {
     job.error = error;
     job.uncertain = error.uncertain || error instanceof TypeError;
+    result = error.current;
   }
 
   queue.shift();
@@ -661,11 +693,26 @@ async function runReview(job, queue) {
   }
   const wasBlind = blindActive(item);
   if (result) {
+    const wasMarked = marked(item);
     for (const [dim, value] of Object.entries(result.rows)) {
       dimensions.add(dim);
       setLocal(item, dim, value);
     }
+    if (Object.hasOwn(result.rows, 'preference')) {
+      if (Number.isInteger(result.reason_revision)) project.reason_revisions[item.id] = result.reason_revision;
+      else delete project.reason_revisions[item.id];
+    }
+    if (result.recheck !== Boolean(item.recheck)) {
+      pendingRechecks += result.recheck ? 1 : -1;
+      dimensions.add('preference'); // Recheck membership can change on a dimension-only reply.
+    }
     item.recheck = result.recheck;
+    const change = Number(marked(item)) - Number(wasMarked);
+    if (change) {
+      markedCount += change;
+      updateProgress();
+    }
+    updateRecheckOption();
     if (item === active && (!result.recheck || (reverted && undoOf.finishedRecheck))) blind = result.recheck;
     if (!result.replayed || job.undoId || reverted) job.reasonRow = result.rows.preference;
   }
@@ -673,7 +720,9 @@ async function runReview(job, queue) {
   const moved = updateReviewView(item, [...dimensions], { settled: true, returnToItem, blindChanged: wasBlind !== blindActive(item) });
   if (job.error) {
     const staleReason = command?.reasonRow && command.reasonRow !== localOf(item, 'preference', false);
-    if (!job.undo && !staleReason && !queue.some(later => !later.undoOf && editsOverlap(later, job))) failedReviews.add(job);
+    if (!job.undo && !job.error.current && !staleReason && !queue.some(later => !later.undoOf && editsOverlap(later, job))) {
+      failedReviews.add(job);
+    }
   } else if (!blockedUndo) {
     if (undoOf) job.label = reverted ? '已撤销' : result ? '记录已更新' : '已取消保存';
     else job.label = result.replayed && !job.undoId ? '记录已更新' : command.label;
@@ -691,45 +740,58 @@ function updateReviewView(item, dimensions, { settled = false, returnToItem = fa
   const moved = refreshQueue && refreshReviewQueue(item, { preferItem: returnToItem });
   if (!refreshQueue) refreshQueueRow(item);
   if (item === active) {
-    renderDock();
     updateRecheck();
-    if (openPanel === 'inspector') (blindChanged ? chipKeys : dimensions).forEach(updateChip);
+    renderDock();
+    if (openPanel === 'inspector') {
+      (blindChanged ? chipKeys : dimensions).forEach(updateChip);
+      updateChipActions();
+    }
     if (openPanel === 'info') renderInfo();
   }
-  if (settled && decisionsChanged) updateProgress();
   return moved;
 }
 
 function updateReviewFeedback() {
   const current = latestReview?.label || latestReview?.error ? latestReview : null;
-  const failures = [...failedReviews];
-  const localFailure = failures.findLast(job => job.item === active && retryAvailable(job));
-  const job = current?.item === active ? current : localFailure || current || failures.at(-1) || null;
+  const failures = [...failedReviews].filter(retryAvailable);
+  const job = failures.findLast(candidate => candidate.item === active) || failures.at(-1) || current;
   const blinded = Boolean(job && blindActive(job.item));
-  const reasonRow = job && !job.error && !blinded && reasonAvailable(job.item, job.reasonRow) ? job.reasonRow : null;
+  const activeRow = preferenceOf(active, false);
+  const recentReason = job && reasonAvailable(job.item, job.reasonRow);
+  const canEditReason = !job?.error || Boolean(job.error.current);
+  const reasonItem = canEditReason && (reasonAvailable(active, activeRow) ? active : recentReason ? job.item : null);
+  const reasonRow = reasonItem ? (reasonItem === active ? activeRow : job.reasonRow) : null;
+  const contextual = reasonItem && reasonItem !== job?.item;
   const retry = Boolean(job && failedReviews.has(job) && retryAvailable(job));
-  const targetUndo = Boolean(job?.undoId && job !== nextUndo() && canUndo(job));
+  const targetUndo = Boolean(!contextual && job?.undoId && job !== nextUndo() && canUndo(job));
+  const count = failures.length;
   if (shownReview?.job === job && shownReview.blinded === blinded && shownReview.reasonRow === reasonRow
-      && shownReview.retry === retry && shownReview.targetUndo === targetUndo) return;
-  const shown = { job, blinded, reasonRow, retry, targetUndo };
+      && shownReview.retry === retry && shownReview.targetUndo === targetUndo && shownReview.count === count) return;
+  const shown = { job, blinded, reasonRow, retry, targetUndo, count };
   shownReview = shown;
-  if (!job) { if (toastPersistent) hideToast(); return; }
-  const options = { persist: true };
-  let text = blinded ? '记录已更新' : job.label;
-  if (job.error) {
-    text = `${job.undoOf ? '撤销失败' : '保存失败'} · ${job.error.message}`;
+  if (!job && !reasonItem) { if (toastPersistent) hideToast(); return; }
+  $('reopen-project').hidden = !job?.error?.projectChanged;
+  const options = { replace: true };
+  let text = contextual ? PREFERENCE_LABELS[2] : blinded ? '记录已更新' : job.label;
+  if (job?.error) {
+    const action = job.undoOf ? '撤销失败' : '保存失败';
+    text = job.error.current ? job.error.message : `${action} · ${job.error.message}`;
+    if (count > 1) text = `${count} 条待处理 · ${text}`;
     options.error = true;
     if (retry) options.action = { label: '重试', run: () => { if (shownReview === shown) retryReview(job); } };
+    else if (job.error.current && job.item !== active) options.action = { label: '查看样片', run: () => jumpTo(job.item) };
   } else {
     if (targetUndo) options.action = { label: '撤销这条', run: () => { if (shownReview === shown) undoReview(job); } };
-    if (reasonRow) {
-      options.reason = {
-        label: reasonRow.note ? '修改原因' : '补充原因',
-        run: () => { if (shownReview === shown) openReasonBar(job.item, reasonRow); },
-      };
-    }
   }
-  toast(`${text} · ${job.item.title || job.item.id}`, options);
+  if (reasonRow) {
+    options.reason = {
+      label: reasonRow.note ? '修改原因' : '补充原因',
+      run: () => { if (shownReview === shown) openReasonBar(reasonItem, reasonRow); },
+    };
+  }
+  options.persist = Boolean(options.error || options.reason || options.action);
+  const subject = contextual && !job?.error ? reasonItem : job.item;
+  toast(`${text} · ${subject.title || subject.id}`, options);
 }
 
 function retryAvailable(job) { return !job.undoOf || canUndo(job.undoOf); }
@@ -802,7 +864,7 @@ function goTo(nextIndex) {
   refIndex = 0;
   blind = Boolean(active.recheck);
   if (!hasFilters()) StudioUI.write(cursorKey(), active.id);
-  StudioUI.write(`${cursorKey()}:tab`, active.id, sessionStorage);
+  StudioUI.write(`${cursorKey()}:tab`, active.id, 'session');
   const address = new URL(location.href);
   if (address.searchParams.has('item') && address.searchParams.get('item') !== active.id) {
     address.searchParams.set('item', active.id);
@@ -811,21 +873,18 @@ function goTo(nextIndex) {
   $('manage-batches').href = `/batches?item=${encodeURIComponent(active.id)}`;
   compactView = 'gen';
   renderStage();
-  renderCounter(true);
+  renderCounter();
   refreshQueueSelection();
 }
 
 function move(delta) { goTo(index + delta); }
 
 function renderCounter(animate = false) {
-  const now = $('counter-now');
-  const value = items.length ? index + 1 : 0;
-  if (now.textContent !== String(value)) {
-    now.textContent = String(value);
-    if (animate) StudioUI.animateChange(now);
-  }
-  $('counter-total').textContent = String(items.length);
-  $('counter').setAttribute('aria-label', `第 ${value} 张，共 ${items.length} 张`);
+  const position = itemPositions.get(loadedItem);
+  const value = position === undefined ? 0 : position + 1;
+  StudioUI.setText($('counter-now'), value || !items.length ? String(value) : '—', animate);
+  StudioUI.setText($('counter-total'), String(items.length));
+  $('counter').setAttribute('aria-label', value ? `第 ${value} 张，共 ${items.length} 张` : `共 ${items.length} 张`);
   for (const [id, disabled] of [['previous-sample', index <= 0 || !active], ['next-sample', index >= items.length - 1 || !active]]) {
     $(id).disabled = !project;
     $(id).setAttribute('aria-disabled', String(disabled));
@@ -835,11 +894,10 @@ function renderCounter(animate = false) {
 function updateProgress() {
   if (!project) return;
   const total = project.items.length;
-  const marked = judgedCount();
-  $('progress-count').textContent = `已标 ${marked} / ${total}`;
+  $('progress-count').textContent = `已标 ${markedCount} / ${total}`;
   $('review-progress').setAttribute('aria-valuemax', String(total || 1));
-  $('review-progress').setAttribute('aria-valuenow', String(marked));
-  $('progress-fill').style.transform = `scaleX(${total ? marked / total : 0})`;
+  $('review-progress').setAttribute('aria-valuenow', String(markedCount));
+  $('progress-fill').style.transform = `scaleX(${total ? markedCount / total : 0})`;
 }
 
 const cursorKey = () => `review-cursor:${project.project_key || project.title}`;
@@ -847,30 +905,44 @@ const filters = ['search', 'batch', 'role', 'preference-filter'];
 const hasFilters = () => filters.some(id => $(id).value.trim());
 const searchText = new WeakMap();
 
+function readFilters() {
+  return { query: $('search').value.trim().toLowerCase(), batch: $('batch').value,
+    role: $('role').value, preference: $('preference-filter').value };
+}
+
+function matchesFilters(item, { query, batch, role, preference } = readFilters()) {
+  if (batch && item.batch !== batch || role && item.role !== role) return false;
+  if (query && !searchText.get(item).includes(query)) return false;
+  if (!preference) return true;
+  if (preference === 'recheck') return Boolean(item.recheck);
+  if (item.recheck) return false;
+  const level = derivedPreference(item, false);
+  return preference === 'unmarked' ? level === null : String(level) === preference;
+}
+
 function filterItems() {
-  const query = $('search').value.trim().toLowerCase();
-  const batch = $('batch').value;
-  const role = $('role').value;
-  const preference = $('preference-filter').value;
-  if (!query && !batch && !role && !preference) return project.items;
-  return project.items.filter(item => {
-    if (batch && item.batch !== batch || role && item.role !== role) return false;
-    if (query && !searchText.get(item).includes(query)) return false;
-    if (!preference) return true;
-    const level = derivedPreference(item, false);
-    return preference === 'unmarked' ? level === null : String(level) === preference;
-  });
+  const scope = readFilters();
+  return Object.values(scope).some(Boolean) ? project.items.filter(item => matchesFilters(item, scope)) : project.items;
 }
 
 function applyFilters({ keep = active, reset = false } = {}) {
   if (!project) return;
   cancelAdvance();
-  items = filterItems();
+  const queueItem = openPanel === 'queue' ? items[queueCursor] : null;
+  const queueFocused = document.activeElement?.matches('.queue-item');
+  const queueTop = queueItem ? $('queue-list').scrollTop : 0;
+  const matches = filterItems();
+  if (items !== matches) {
+    items = matches;
+    itemPositions = new Map(items.map((item, position) => [item, position]));
+  }
   const filtered = hasFilters();
-  StudioUI.write(`${cursorKey()}:filters`, JSON.stringify(Object.fromEntries(filters.map(id => [id, $(id).value]))), sessionStorage);
+  StudioUI.write(`${cursorKey()}:filters`, JSON.stringify(Object.fromEntries(filters.map(id => [id, $(id).value]))), 'session');
   $('clear-active').hidden = !filtered;
   $('clear-filters').hidden = !filtered;
-  let target = keep ? items.indexOf(keep) : -1;
+  updateRecheckOption();
+  document.querySelector('.verdicts').hidden = !items.length;
+  let target = itemPositions.get(keep) ?? -1;
   if (target < 0) target = reset ? 0 : Math.min(Math.max(index, 0), items.length - 1);
   if (!items.length) {
     if (openPanel === 'inspector' || openPanel === 'info') closePanel();
@@ -884,8 +956,10 @@ function applyFilters({ keep = active, reset = false } = {}) {
     goTo(target);
   }
   if (openPanel === 'queue') {
-    queueCursor = index;
-    renderQueue();
+    const previous = queueCursor;
+    queueCursor = itemPositions.get(queueItem) ?? Math.max(0, Math.min(previous, items.length - 1));
+    renderQueue(queueItem ? queueTop + (queueCursor - previous) * rowHeight : undefined);
+    if (queueFocused) focusQueueRow();
   }
 }
 
@@ -899,17 +973,18 @@ function clearFilters() {
 
 function refreshReviewQueue(item, { preferItem = false } = {}) {
   const previous = active;
-  if ($('preference-filter').value) {
-    const matches = filterItems();
-    if (['inspector', 'info', 'lightbox'].includes(openPanel) && !matches.includes(active)) {
-      refreshAfterPanel = true;
-      return false;
-    }
-    if (matches.length !== items.length || matches.some((entry, position) => entry !== items[position]) || (preferItem && matches.includes(item))) {
-      applyFilters({ keep: preferItem && matches.includes(item) ? item : active });
-    }
-  }
-  else if (preferItem && items.includes(item)) goTo(items.indexOf(item));
+  const preference = $('preference-filter').value;
+  if (preference) {
+    const before = itemPositions.has(item);
+    const after = matchesFilters(item);
+    if (before !== after) {
+      if ((item === active || refreshAfterPanel) && ['inspector', 'info', 'lightbox'].includes(openPanel)) {
+        refreshAfterPanel = true;
+        return false;
+      }
+      applyFilters({ keep: preferItem && after ? item : active });
+    } else if (preferItem && before) goTo(itemPositions.get(item));
+  } else if (preferItem && itemPositions.has(item)) goTo(itemPositions.get(item));
   renderCounter();
   refreshQueueRow(item);
   return previous !== active;
@@ -926,18 +1001,25 @@ function createQueueRow(position) {
   const item = items[position];
   const row = el('button', 'queue-item');
   row.type = 'button';
-  row.dataset.index = position;
-  row.style.top = `${position * rowHeight}px`;
   const image = el('img');
   image.loading = 'lazy';
+  image.width = 40;
+  image.height = 45;
   image.decoding = 'async';
   image.src = thumb(item);
   image.alt = '';
   const box = el('span', 'qi');
   box.append(el('span', 'idx', `${position + 1}`), el('span', 't', item.title || item.id), el('span', 'v', queueVerdict(item)));
   row.append(image, box);
-  row.addEventListener('click', () => { queueCursor = position; selectFromQueue(); });
+  row.addEventListener('click', () => { queueCursor = Number(row.dataset.index); selectFromQueue(); });
+  positionQueueRow(row, position);
   return row;
+}
+
+function positionQueueRow(row, position) {
+  row.dataset.index = position;
+  row.style.top = `${position * rowHeight}px`;
+  StudioUI.setText(row.querySelector('.idx'), String(position + 1));
 }
 
 function renderQueueWindow() {
@@ -958,34 +1040,45 @@ function renderQueueWindow() {
     if (position < 0 || position >= items.length) continue;
     if (!queueRows.has(position)) {
       const row = createQueueRow(position);
-      track.append(row);
+      const next = [...track.children].find(node => Number(node.dataset.index) > position);
+      track.insertBefore(row, next || null);
       queueRows.set(position, row);
     }
   }
   updateQueueSelection();
 }
 
-function renderQueue() {
+function renderQueue(scrollTop) {
   const list = $('queue-list');
   $('queue-next').hidden = !items.some(needsReview);
   if (queueItems !== items) {
-    queueItems = items;
-    queueRows.clear();
-    list.replaceChildren();
     if (!items.length) {
-      const empty = el('div', 'queue-empty');
-      empty.append(el('p', '', '没有符合当前筛选的样片。'));
-      list.append(empty);
+      queueItems = items;
+      queueRows.clear();
+      list.replaceChildren(el('p', 'queue-empty', '没有符合当前筛选的样片。'));
       return;
     }
-    const track = el('div', 'queue-track');
-    track.id = 'queue-track';
+    let track = $('queue-track');
+    if (!track) {
+      track = el('div', 'queue-track');
+      track.id = 'queue-track';
+      list.replaceChildren(track);
+    }
+    const displayed = [...queueRows];
+    queueRows.clear();
+    for (const [previous, row] of displayed) {
+      const position = itemPositions.get(queueItems[previous]);
+      if (position === undefined) row.remove();
+      else {
+        positionQueueRow(row, position);
+        queueRows.set(position, row);
+      }
+    }
     track.style.height = `${items.length * rowHeight}px`;
-    list.append(track);
-  } else {
-    for (const [position, row] of queueRows) row.querySelector('.v').textContent = queueVerdict(items[position]);
+    queueItems = items;
   }
-  list.scrollTop = Math.max(0, queueCursor * rowHeight - list.clientHeight / 2 + rowHeight / 2);
+  for (const [position, row] of queueRows) StudioUI.setText(row.querySelector('.v'), queueVerdict(items[position]));
+  list.scrollTop = Math.max(0, scrollTop ?? (queueCursor * rowHeight - list.clientHeight / 2 + rowHeight / 2));
   renderQueueWindow();
 }
 
@@ -1022,8 +1115,8 @@ function queueVerdict(item) {
 
 function refreshQueueRow(item) {
   if (openPanel !== 'queue') return;
-  const row = queueRows.get(items.indexOf(item));
-  if (row) row.querySelector('.v').textContent = queueVerdict(item);
+  const row = queueRows.get(itemPositions.get(item));
+  if (row) StudioUI.setText(row.querySelector('.v'), queueVerdict(item), true);
   $('queue-next').hidden = !items.some(needsReview);
 }
 
@@ -1053,6 +1146,11 @@ function setupFilterOptions() {
   $('batch-field').hidden = batches.length < 2;
   $('role-field').hidden = roles.length < 2;
   $('scope-settings').hidden = batches.length < 2 && roles.length < 2;
+  updateRecheckOption();
+}
+
+function updateRecheckOption() {
+  $('recheck-option').hidden = !pendingRechecks && $('preference-filter').value !== 'recheck';
 }
 
 function syncSettings() {
@@ -1065,13 +1163,17 @@ let chipIndex = 0;
 let chipKeys = [];
 let chipItem = null;
 
+function ratingSource(row) {
+  const system = row.source ? row.source === 'system' : row.reviewer === '系统';
+  return system ? '系统' : row.source === 'adopted_ai' ? '采用 AI' : '人工';
+}
+
 function chipStatus(item, dim) {
   if (blindActive(item)) return { text: '原评分已隐藏', cls: '' };
   const rating = localOf(item, dim);
   if (rating?.state === 'not_applicable') return { text: '不适用', cls: 'na' };
   if (rating?.state === 'rated') {
-    const system = rating.source ? rating.source === 'system' : rating.reviewer === '系统';
-    const source = system ? '系统' : rating.source === 'adopted_ai' ? '采用 AI' : '人工';
+    const source = ratingSource(rating);
     return { text: `${source} ${rating.score} 星`, cls: source === '人工' ? 'rated' : 'auto' };
   }
   if (!applicable(item, dim)) return { text: '取景之外', cls: 'na' };
@@ -1080,8 +1182,12 @@ function chipStatus(item, dim) {
   return { text: auto ? '有参考证据' : '待评分', cls: '' };
 }
 
+function availableDimensions(item) {
+  return Object.keys(project.dimensions).filter(dim => applicable(item, dim) || (!blindActive(item) && localOf(item, dim)?.state === 'rated'));
+}
+
 function focusChip() {
-  document.querySelector(`.chip[data-index="${chipIndex}"]`)?.focus({ preventScroll: true });
+  document.querySelector(`.chip[data-index="${chipIndex}"]`)?.focus();
 }
 
 function renderChips() {
@@ -1089,9 +1195,9 @@ function renderChips() {
   const wrap = $('chips');
   const previous = chipKeys[chipIndex];
   const shiftFocus = !document.activeElement?.closest('#inspector') || wrap.contains(document.activeElement);
-  chipKeys = Object.keys(project.dimensions).filter(dim => applicable(active, dim) || localOf(active, dim)?.state === 'rated');
+  chipKeys = availableDimensions(active);
   if (active !== chipItem) {
-    const priority = chipKeys.includes('artifacts') && !localOf(active, 'artifacts') ? 'artifacts' : previous;
+    const priority = chipKeys.includes('artifacts') && (blindActive(active) || !localOf(active, 'artifacts')) ? 'artifacts' : previous;
     chipIndex = Math.max(0, chipKeys.indexOf(priority));
     chipItem = active;
   } else {
@@ -1127,7 +1233,6 @@ function updateChip(dim) {
   const chip = document.querySelector(`.chip[data-dim="${dim}"]`);
   if (!chip || !active) return;
   paintChip(chip, dim);
-  updateChipActions();
 }
 
 function updateChipActions() {
@@ -1197,6 +1302,7 @@ function renderInfo() {
     wrap.append(el('h3', '', title), ...children);
     box.append(wrap);
   };
+  section(item.title || item.id, el('p', 'quiet', item.title ? item.id : [item.role, item.batch].filter(Boolean).join(' · ')));
   if (item.prompt) section('生成指令', el('p', '', item.prompt));
   const evidence = [];
   for (const dim of Object.keys(project.dimensions)) {
@@ -1215,7 +1321,7 @@ function renderInfo() {
       if (auto.target) row.append(el('div', 'meta-line', `目标 · ${auto.target}`));
       if (auto.alternative) row.append(el('div', 'meta-line', `对照 · ${auto.alternative}`));
       if (!blindActive(item) && human?.state === 'rated') {
-        const source = human.reviewer === '系统' ? '系统' : '人工';
+        const source = ratingSource(human);
         row.append(el('div', 'meta-line', `${source} ${human.score}★${human.note ? ' · ' + human.note : ''}`));
       }
       if (auto.raw !== undefined) {
@@ -1268,7 +1374,6 @@ function renderInfo() {
     });
     section('参考图', refs);
   }
-  if (!box.children.length) box.append(el('p', '', '这张样片没有附带详情。'));
   for (const details of box.querySelectorAll('details')) details.open = expanded.has(details.dataset.key);
   box.scrollTop = scroll;
   if (focused) box.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
@@ -1282,8 +1387,8 @@ function buildCommands() {
   if (items.some(needsReview)) commands.push({ label: '跳到下一张未判断', run: nextUnjudged });
   if (nextUndo()) commands.push({ label: '撤销上一步', hint: 'U', run: undoLast });
   if (items.length) commands.push({ label: '打开队列', hint: 'Q', run: () => showPanel('queue') });
-  if (active && judgmentReady()) commands.push({ label: '维度评分', hint: 'D', run: () => showPanel('inspector') });
-  if (active) commands.push({ label: '样片详情', hint: 'I', run: () => showPanel('info') });
+  if (active && judgmentReady() && !$('open-inspector').hidden) commands.push({ label: '维度评分', hint: 'D', run: () => showPanel('inspector') });
+  if (active && loadedItem === active) commands.push({ label: '样片详情', hint: 'I', run: () => showPanel('info') });
   commands.push({ label: '筛选与设置', hint: ',', run: () => showPanel('filters') });
   commands.push({ label: '快捷键', hint: '?', run: () => showPanel('help') });
   if (project.items.length) commands.push({ label: '导出复核记录', run: () => $('export-feedback').click() });
@@ -1292,7 +1397,7 @@ function buildCommands() {
   for (const [id, type] of [['batch', '批次'], ['role', '角色'], ['preference-filter', '偏好']]) {
     if ($(id).closest('[hidden]')) continue;
     for (const option of $(id).options) {
-      if (!option.value) continue;
+      if (!option.value || option.hidden) continue;
       commands.push({ label: `${type} · ${option.text}`, run: () => { $(id).value = option.value; applyFilters({ reset: true }); } });
     }
   }
@@ -1347,10 +1452,10 @@ function openPalette() {
 }
 
 function jumpTo(item) {
-  if (!items.includes(item)) {
+  if (!itemPositions.has(item)) {
     for (const id of filters) $(id).value = '';
     applyFilters({ keep: item });
-  } else goTo(items.indexOf(item));
+  } else goTo(itemPositions.get(item));
 }
 
 function needsReview(item) { return Boolean(item.recheck || derivedPreference(item, false) === null); }
@@ -1410,6 +1515,7 @@ document.addEventListener('focusin', dismissReasonOutside);
 document.addEventListener('keydown', event => {
   const key = event.key;
   if (!project || event.defaultPrevented || event.isComposing || key === 'Process') return;
+  if (event.repeat && !key.startsWith('Arrow')) return;
   if (!$('departure-warning').inert) {
     if (key === 'Tab') trapFocus(event, $('departure-warning'));
     else if (key === 'Escape') { event.preventDefault(); $('cancel-departure').click(); }
@@ -1464,7 +1570,7 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (mode === 'lightbox') {
-    if (key === 'Escape') { event.preventDefault(); closePanel('lightbox'); }
+    if (key === 'Escape' || key.toLowerCase() === 'z') { event.preventDefault(); closePanel('lightbox'); }
     return;
   }
   if (isTyping(event.target)) return;
@@ -1500,7 +1606,8 @@ $('palette-input').addEventListener('keydown', event => {
   if (event.key === 'ArrowUp') { event.preventDefault(); selectCommand(paletteIndex - 1); }
   if (event.key === 'Enter') { event.preventDefault(); runCommand(paletteCommands[paletteIndex]); }
 });
-$('palette-input').addEventListener('input', renderPalette);
+$('palette-input').addEventListener('input', event => { if (!event.isComposing) renderPalette(); });
+$('palette-input').addEventListener('compositionend', renderPalette);
 
 /* ---------- controls ---------- */
 
@@ -1517,6 +1624,7 @@ function boot() {
   $('undo-last').addEventListener('click', undoLast);
   $('panel-undo').addEventListener('click', undoLast);
   $('panel-retry').addEventListener('click', () => toastRetry?.());
+  $('open-palette').addEventListener('click', () => togglePanel('palette'));
   $('open-help').addEventListener('click', () => showPanel('help'));
   $('queue-next').addEventListener('click', nextUnjudged);
   $('queue-list').addEventListener('scroll', () => {
@@ -1545,10 +1653,8 @@ function boot() {
   }
   $('aesthetic-cancel').addEventListener('click', () => closeReasonBar());
   $('toast-action').addEventListener('click', () => toastRetry?.());
-  for (const button of document.querySelectorAll('.verdict[data-preference]')) {
-    button.addEventListener('click', () => {
-      decidePreference(Number(button.dataset.preference));
-    });
+  for (const [i, button] of verdictButtons.entries()) {
+    button.addEventListener('click', () => decidePreference(i + 1));
   }
   for (let score = 0; score < 6; score += 1) {
     const button = el('button', 'button', String(score));
@@ -1560,7 +1666,10 @@ function boot() {
   $('chip-na').addEventListener('click', markChipNA);
   $('chip-ai').addEventListener('click', adoptChipAI);
 
-  for (const id of filters) $(id).addEventListener(id === 'search' ? 'input' : 'change', () => applyFilters({ reset: true }));
+  for (const id of filters) $(id).addEventListener(id === 'search' ? 'input' : 'change', event => {
+    if (!event.isComposing) applyFilters({ reset: true });
+  });
+  $('search').addEventListener('compositionend', () => applyFilters({ reset: true }));
   $('reviewer').addEventListener('input', () => StudioUI.write('review-reviewer', $('reviewer').value.trim()));
   $('auto-fill').addEventListener('change', () => StudioUI.write('review-auto-fill', $('auto-fill').checked ? 'on' : 'off'));
   $('auto-advance').addEventListener('change', () => {
@@ -1587,7 +1696,6 @@ function boot() {
   window.addEventListener('pageshow', event => { if (event.persisted) updateOrder(); });
   window.addEventListener('storage', event => { if (event.key === `review-batch-order:${project?.project_key}`) updateOrder(); });
   let departure = 0;
-  let allowDeparture = false;
   let destination = null;
   const warning = $('departure-warning');
   const dismissWarning = () => {
@@ -1610,10 +1718,7 @@ function boot() {
   warning.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); $('cancel-departure').click(); }
   });
-  window.addEventListener('beforeunload', event => {
-    if (!allowDeparture && (inflight || failedReviews.size)) { event.preventDefault(); event.returnValue = true; }
-  });
-  for (const id of ['export-feedback', 'album-link', 'manage-batches']) {
+  for (const id of ['export-feedback', 'album-link', 'manage-batches', 'reopen-project']) {
     $(id).addEventListener('auxclick', event => {
       if (inflight || failedReviews.size) {
         event.preventDefault();
@@ -1668,28 +1773,42 @@ async function loadProject() {
     project = await response.json();
     project.ratings = Object.assign(Object.create(null), project.ratings);
     project.auto = Object.assign(Object.create(null), project.auto);
+    project.reason_revisions = Object.assign(Object.create(null), project.reason_revisions);
+    markedCount = 0;
+    pendingRechecks = 0;
     useBatchOrder();
     for (const item of project.items) {
+      markedCount += Number(marked(item));
+      pendingRechecks += Number(Boolean(item.recheck));
       searchText.set(item, [item.title, item.id, item.prompt, item.batch, item.role].filter(Boolean).join(' ').toLowerCase());
     }
     document.title = project.title || '角色评审台';
     $('project-title').textContent = project.title || '角色评审台';
     $('album-link').hidden = !project.albums_available;
+    $('open-palette').disabled = false;
     $('open-filters').disabled = false;
     $('open-queue').disabled = !project.items.length;
     $('dock').hidden = !project.items.length;
-    $('export-feedback').hidden = !project.items.length;
+    $('export-feedback').parentElement.hidden = !project.items.length;
     setupFilterOptions();
     syncSettings();
-    const requested = new URL(location.href).searchParams.get('item');
-    if (!requested) {
+    const params = new URL(location.href).searchParams;
+    const requested = params.get('item');
+    if (!requested || params.get('from') === 'batches') {
       let restored;
-      try { restored = JSON.parse(StudioUI.read(`${cursorKey()}:filters`, sessionStorage) || '{}'); } catch { restored = {}; }
+      try { restored = JSON.parse(StudioUI.read(`${cursorKey()}:filters`, 'session') || '{}'); } catch { restored = {}; }
       for (const id of filters) if (typeof restored?.[id] === 'string') $(id).value = restored[id];
     }
-    const saved = StudioUI.read(`${cursorKey()}:tab`, sessionStorage) || StudioUI.read(cursorKey());
+    const saved = StudioUI.read(`${cursorKey()}:tab`, 'session') || StudioUI.read(cursorKey());
     const first = project.items.find(item => item.id === requested) || project.items.find(item => item.id === saved) || project.items.find(needsReview);
     applyFilters({ keep: first, reset: true });
+    if (params.get('from') === 'batches') {
+      $('open-queue').focus({ preventScroll: true });
+      const address = new URL(location.href);
+      address.searchParams.delete('from');
+      address.searchParams.delete('item');
+      history.replaceState(null, '', address);
+    }
     updateProgress();
   } catch (error) {
     showEmpty('项目没能打开，请确认本地服务仍在运行。', '重试', loadProject);

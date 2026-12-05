@@ -10,6 +10,8 @@
 <rect x="128" y="7" width="104" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
 <text x="180.0" y="33.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">原图相册</text>
 <text x="640.0" y="33" text-anchor="middle" fill="#515963" font-size="14" font-weight="400">合成肖像演示</text>
+<rect x="1006" y="7" width="72" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
+<text x="1042.0" y="33.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">搜索</text>
 <rect x="1082" y="7" width="72" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
 <text x="1118.0" y="33.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">队列</text>
 <rect x="1158" y="7" width="102" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
@@ -37,8 +39,6 @@
 <rect x="1176" y="619" width="80" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
 <text x="1216.0" y="645.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">详情</text>
 <rect x="0" y="672" width="1280" height="1" rx="0" fill="#A7A7A7" stroke="none" fill-opacity="1"/>
-<rect x="914" y="680" width="76" height="44" rx="10" fill="#FFFFFF" stroke="#A7A7A7" fill-opacity="1"/>
-<text x="952.0" y="706.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">撤销</text>
 <rect x="278" y="730" width="138" height="54" rx="10" fill="#FBFCFA" stroke="#A7A7A7" fill-opacity="1"/>
 <rect x="290" y="745.5" width="23" height="23" rx="5" fill="#F5F7F6" stroke="#A7A7A7" fill-opacity="1"/>
 <text x="301.5" y="760.5" text-anchor="middle" fill="#515963" font-size="12" font-weight="400">1</text>
@@ -76,6 +76,8 @@
 <rect x="128" y="7" width="104" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
 <text x="180.0" y="33.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">原图相册</text>
 <text x="640.0" y="33" text-anchor="middle" fill="#515963" font-size="14" font-weight="400">合成肖像演示</text>
+<rect x="1006" y="7" width="72" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
+<text x="1042.0" y="33.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">搜索</text>
 <rect x="1082" y="7" width="72" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
 <text x="1118.0" y="33.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">队列</text>
 <rect x="1158" y="7" width="102" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
@@ -272,14 +274,16 @@
 <g transform="translate(32 1884)">
 <text y="-16" font-size="26" font-weight="650" fill="#262626">移动端 · 样片与参考切换</text>
 <rect width="390" height="844" fill="#FFFFFF" stroke="#A7A7A7"/>
-<rect x="12" y="8" width="108" height="44" rx="10" fill="#E4E4E4" stroke="#343434" fill-opacity="1"/>
-<text x="66.0" y="34.0" text-anchor="middle" fill="#343434" font-size="14" font-weight="550">样片评审</text>
-<rect x="124" y="8" width="108" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
-<text x="178.0" y="34.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">原图相册</text>
-<rect x="237" y="8" width="55" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
-<text x="264.5" y="34.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">队列</text>
-<rect x="297" y="8" width="78" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
-<text x="336.0" y="34.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">设置</text>
+<rect x="12" y="8" width="84" height="44" rx="10" fill="#E4E4E4" stroke="#343434" fill-opacity="1"/>
+<text x="54.0" y="34.0" text-anchor="middle" fill="#343434" font-size="14" font-weight="550">样片评审</text>
+<rect x="100" y="8" width="84" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
+<text x="142.0" y="34.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">原图相册</text>
+<rect x="220" y="8" width="50" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
+<text x="245.0" y="34.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">搜索</text>
+<rect x="274" y="8" width="50" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
+<text x="299.0" y="34.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">队列</text>
+<rect x="328" y="8" width="50" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
+<text x="353.0" y="34.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">设置</text>
 <rect x="0" y="60" width="390" height="1" rx="0" fill="#A7A7A7" stroke="none" fill-opacity="1"/>
 <text x="13" y="84" text-anchor="start" fill="#515963" font-size="12" font-weight="400">虚构角色 · 室外光线</text>
 <text x="13" y="115" text-anchor="start" fill="#262626" font-size="23" font-weight="650">庭院 · 全身</text>
@@ -298,8 +302,6 @@
 <rect x="323" y="598" width="55" height="44" rx="10" fill="#FFFFFF" stroke="none" fill-opacity="1"/>
 <text x="350.5" y="624.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">详情</text>
 <rect x="0" y="649" width="390" height="1" rx="0" fill="#A7A7A7" stroke="none" fill-opacity="1"/>
-<rect x="311" y="656" width="66" height="44" rx="10" fill="#FFFFFF" stroke="#A7A7A7" fill-opacity="1"/>
-<text x="344.0" y="682.0" text-anchor="middle" fill="#515963" font-size="14" font-weight="550">撤销</text>
 <rect x="11" y="709" width="70" height="83" rx="10" fill="#FBFCFA" stroke="#A7A7A7" fill-opacity="1"/>
 <text x="46.0" y="729" text-anchor="middle" fill="#515963" font-size="12" font-weight="400">1</text>
 <text x="46.0" y="751" text-anchor="middle" fill="#262626" font-size="12" font-weight="600">很像</text>

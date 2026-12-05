@@ -9,18 +9,29 @@ const jobStates = {discovering: '正在查找图片', processing: '正在处理�
 const sessionKey = 'album-workspace';
 const views = new Map();
 const jobs = new Map();
+const deferredPreviews = new WeakMap();
+const previewObserver = window.IntersectionObserver && new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const slot = deferredPreviews.get(entry.target);
+    if (!entry.isIntersecting || !slot) continue;
+    deferredPreviews.delete(entry.target);
+    previewObserver.unobserve(entry.target);
+    requestPreview(slot);
+  }
+}, {rootMargin: '180px 0px'});
 const picker = $('picker');
 const excluded = $('excluded');
 const dialog = $('editor');
 const editorImage = $('editor-img');
+const cropFrame = $('editor-frame');
 const cropOutline = $('crop-outline');
 const cropHandle = $('crop-handle');
 const ranges = ['crop-x', 'crop-y', 'crop-side'].map($);
 const rangeValues = ranges.map(input => $(`${input.id}-value`));
 const panes = [makePane('visible', 'photos'), makePane('hidden', 'hidden-photos')];
 const [visiblePane, foldedPane] = panes;
-const session = readSession();
-
+let workspaceKey = '';
+let session = readSession(workspaceKey);
 let overview, albumList = [], library = '', album = '';
 let folder, folderTarget = '', folderError = '', folderLoading = false;
 let statusRequest = 0, folderRequest = 0, listRequest = 0, countRequest = 0, appliedCount = 0;
@@ -38,18 +49,46 @@ function makePane(prefix, id) {
   };
 }
 
-function readSession() {
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(sessionKey)) || {};
-    return {library: stored.library || '', albums: stored.albums || {}, notes: stored.notes || {}, crops: stored.crops || {}, cropUndos: stored.cropUndos || {}};
-  } catch {
-    return {library: '', albums: {}, notes: {}, crops: {}, cropUndos: {}};
-  }
+function readSession(key) {
+  let stored;
+  try { if (key) stored = JSON.parse(sessionStorage.getItem(key)); } catch { /* Open a fresh workspace. */ }
+  return {library: stored?.library || '', albums: stored?.albums || {}, notes: stored?.notes || {}, crops: stored?.crops || {}, cropUndos: stored?.cropUndos || {}};
 }
 
 function storeSession() {
   clearTimeout(savingSession);
-  try { sessionStorage.setItem(sessionKey, JSON.stringify(session)); } catch { /* Keep drafts in memory if storage is unavailable. */ }
+  if (!workspaceKey) return;
+  try { sessionStorage.setItem(workspaceKey, JSON.stringify(session)); } catch { /* Keep drafts in memory if storage is unavailable. */ }
+}
+
+function restoreWorkspace(projectKey) {
+  if (!projectKey) return;
+  const key = `${sessionKey}:${projectKey}`;
+  if (workspaceKey === key) return;
+  workspaceKey = key;
+  session = readSession(key);
+}
+
+function offerLegacyDraftDownload() {
+  const hasRecord = (records, valid) => records && typeof records === 'object' &&
+    !Array.isArray(records) && Object.values(records).some(valid);
+  const isBox = box => box === null || (Array.isArray(box) && box.length === 3 && box.every(Number.isInteger));
+  const isCrop = crop => typeof crop?.manual === 'boolean' && isBox(crop.box);
+  const hasReceipt = ({request} = {}) => Boolean(request?.request_id) && typeof request.request_id === 'string' &&
+    Number.isInteger(request.id) && isCrop(request.expected_crop) && isBox(request.box);
+  let raw, stored;
+  try {
+    raw = sessionStorage.getItem(sessionKey);
+    stored = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  const hasNotes = hasRecord(stored?.notes, note => typeof note?.library === 'string' && note.library && typeof note.value === 'string');
+  const hasCrops = hasRecord(stored?.crops, crop => isCrop(crop) || (crop && hasReceipt(crop)));
+  const hasUndos = hasRecord(stored?.cropUndos, undo => undo && ((isCrop(undo.before) && isCrop(undo.after)) || hasReceipt(undo)));
+  if (!hasNotes && !hasCrops && !hasUndos) return;
+  $('legacy-draft-download').href = URL.createObjectURL(new Blob([raw], {type: 'application/json'}));
+  show($('legacy-drafts'), true);
 }
 
 function scheduleSessionSave() {
@@ -83,6 +122,11 @@ function disable(node, disabled) {
   if (node.disabled !== disabled) node.disabled = disabled;
 }
 
+function keepFocusWhileBusy(node, busy) {
+  if (busy) node.setAttribute('aria-disabled', 'true');
+  else node.removeAttribute('aria-disabled');
+}
+
 function describe(node, label) {
   if (node.getAttribute('aria-label') !== label) node.setAttribute('aria-label', label);
 }
@@ -103,15 +147,21 @@ function announce(message, {error = false, undo, focusUndo = false} = {}) {
   box.toggleAttribute('data-error', error);
   show(box, Boolean(message));
   if (undo !== undefined || !message) undoVisibility = undo;
-  const action = $('undo-visibility');
-  show(action, Boolean(undoVisibility));
-  if (undoVisibility) {
-    const label = undo ? '撤销' : '撤销移图';
-    text(action, label);
-    describe(action, `${label} · ${undoVisibility.name}`);
-    if (focusUndo) action.focus({preventScroll: true});
-  }
+  renderVisibilityUndo();
+  if (focusUndo && undoVisibility) $('undo-visibility').focus({preventScroll: true});
   if (message && message !== previous) animateVisible(box, 'region');
+}
+
+function renderVisibilityUndo() {
+  const button = $('undo-visibility');
+  const undo = undoVisibility;
+  show(button, Boolean(undo));
+  if (!undo) return;
+  const busy = Boolean(views.get(undo.id)?.visibilitySaving);
+  const label = busy ? '正在撤销…' : (undo.retry ? '重试撤销' : '撤销');
+  text(button, label);
+  describe(button, `${label} · ${undo.name}`);
+  keepFocusWhileBusy(button, busy);
 }
 
 async function api(action, params, payload) {
@@ -119,7 +169,8 @@ async function api(action, params, payload) {
   let response;
   try {
     response = await fetch(`/api/albums/${action}${query}`, payload ? {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-Review-Project': overview?.project_key || ''},
+      body: JSON.stringify(payload),
     } : undefined);
   } catch {
     throw new Error('无法连接到相册服务。');
@@ -128,6 +179,13 @@ async function api(action, params, payload) {
     const body = await response.json().catch(() => ({}));
     const error = new Error(body.error || '相册服务未能完成请求。');
     error.status = response.status;
+    if (body.code === 'project_changed') {
+      storeSession();
+      text($('overview-error-text'), error.message);
+      text($('retry-status'), '打开当前项目');
+      show($('overview-error'), true);
+      error.projectChanged = true;
+    }
     throw error;
   }
   return response.json();
@@ -171,11 +229,19 @@ async function loadOverview(preferredLibrary) {
   try {
     const result = await api('status');
     if (request !== statusRequest) return;
+    if (overview && overview.project_key !== result.project_key) {
+      // A restarted service can use the same origin and photo IDs for another project.
+      storeSession();
+      location.reload();
+      return;
+    }
+    restoreWorkspace(result.project_key);
     const focusTitle = document.activeElement === $('retry-status');
     const first = !overview;
     const previousScan = scanProgress(scanJob());
     overview = result;
     show($('overview-error'), false);
+    text($('retry-status'), '重试读取图库');
     const ids = result.libraries.map(entry => entry.id);
     const requested = selection === userLibraryVersion ? preferredLibrary : undefined;
     const next = [requested, library, session.library, ids[0]].find(id => ids.includes(id)) || '';
@@ -249,7 +315,10 @@ function renderFolder() {
   show($('up'), canGoUp);
   disable($('up'), !canGoUp || folderLoading);
   show($('scan'), Boolean(folder?.path));
-  const hint = folderLoading ? '正在读取文件夹…' : folderError || (
+  const pending = pendingPhotoWrites();
+  const scanHint = folder?.path && pending.length
+    ? (pending.some(view => view.picks?.error) ? '请先处理未保存的选择，再扫描文件夹。' : '请等当前更改保存后再扫描文件夹。') : '';
+  const hint = folderLoading ? '正在读取文件夹…' : folderError || scanHint || (
     folder?.truncated ? '仅显示前 500 个子文件夹。' : folder && folder.directories.length === 0
       ? (folder.path ? '此文件夹没有子文件夹，可以直接扫描。' : '尚未授权原图目录。') : ''
   );
@@ -257,7 +326,7 @@ function renderFolder() {
   $('folder-status').toggleAttribute('data-error', Boolean(folderError && !folderLoading));
   show($('retry-folder'), Boolean(folderError));
   $('retry-folder').setAttribute('aria-disabled', String(folderLoading));
-  disable($('scan'), folderLoading || Boolean(folderError) || !overview?.model_ready || isBusy());
+  disable($('scan'), folderLoading || Boolean(folderError) || !overview?.model_ready || isBusy() || pending.length > 0);
   text($('scan'), launching === 'folder' ? '正在启动扫描…' : '扫描此文件夹');
 }
 
@@ -265,8 +334,8 @@ function isBusy() {
   return Boolean(launching) || Boolean(overview?.jobs.some(job => activeStates.has(job.state)));
 }
 
-function libraryWrites(id = library) {
-  return [...views.values()].filter(view => view.library === id && (view.picks || view.noteSaving || view.cropSaving || view.visibilitySaving));
+function pendingPhotoWrites(id = null) {
+  return [...views.values()].filter(view => (id === null || view.library === id) && (view.picks || view.noteSaving || view.cropSaving || view.visibilitySaving));
 }
 
 function isPicked(row) {
@@ -301,7 +370,7 @@ function renderCommands(animateCount = false) {
   show($('work-actions'), Boolean(library));
   renderFolder();
   const busy = isBusy();
-  const writes = libraryWrites();
+  const writes = pendingPhotoWrites(library);
   const {picked, crop_picked: crops, full_picked: originals, folded_picked: folded} = pickedTotals(writes);
   const retryExport = overview?.jobs.some(job => job.library === library && job.kind === 'export' && ['failed', 'interrupted'].includes(job.state));
   const retryScan = ['failed', 'interrupted'].includes(scanJob()?.state);
@@ -387,10 +456,10 @@ function renderJobs() {
 }
 
 async function launch(kind) {
-  if (isBusy()) return;
+  const fromFolder = kind === 'folder';
+  if (isBusy() || pendingPhotoWrites(fromFolder ? null : library).length) return;
   const originLibrary = library;
   const path = folder?.path;
-  const fromFolder = kind === 'folder';
   const isExport = kind === 'export';
   launching = kind;
   renderCommands();
@@ -408,7 +477,7 @@ async function launch(kind) {
     await loadOverview(preferred);
   } catch (error) {
     announce(`${isExport ? '无法开始导出。' : '无法开始扫描。'}${error.message}`, {error: true});
-    void loadOverview();
+    if (!error.projectChanged) void loadOverview();
   } finally {
     launching = null;
     renderCommands();
@@ -461,7 +530,7 @@ async function loadAlbums(reloadPages = false) {
   const id = library;
   const request = ++listRequest;
   const selectionAtStart = pickVersion;
-  const savingPicks = libraryWrites().some(view => view.picks || view.cropSaving || view.visibilitySaving);
+  const savingPicks = pendingPhotoWrites(library).some(view => view.picks || view.cropSaving || view.visibilitySaving);
   if (!albumList.length) {
     listLoading = true;
     renderWorkspace();
@@ -469,7 +538,7 @@ async function loadAlbums(reloadPages = false) {
   try {
     const result = await api('list', {library: id});
     if (request !== listRequest) return;
-    if (savingPicks || selectionAtStart !== pickVersion || libraryWrites().some(view => view.picks || view.cropSaving || view.visibilitySaving)) {
+    if (savingPicks || selectionAtStart !== pickVersion || pendingPhotoWrites(library).some(view => view.picks || view.cropSaving || view.visibilitySaving)) {
       const previous = new Map(albumList.map(entry => [entry.album, entry]));
       for (const entry of result) {
         const known = previous.get(entry.album);
@@ -571,6 +640,10 @@ function renderPane(pane) {
   disable(pane.next, pane.loading || pane.page >= pages - 1);
 }
 
+function paneHeading(pane) {
+  return $(pane === foldedPane && !excluded.hidden ? 'excluded-label' : 'available-label');
+}
+
 function reloadPhotoPages() {
   void loadPane(visiblePane);
   if (excluded.open && !excluded.hidden) void loadPane(foldedPane);
@@ -619,11 +692,13 @@ async function loadPane(pane, {page = pane.target, user = false, jump = false} =
       }
       reconcileCards(pane, result.items);
       if (focusHeading) {
-        const target = $(folded && !excluded.hidden ? 'excluded-label' : 'available-label');
+        const target = paneHeading(pane);
         target.focus({preventScroll: true});
         target.scrollIntoView({block: 'start'});
       }
-      if (user && result.items.length && before !== result.items.map(row => row.id).join(',')) animateVisible(pane.cards, 'region');
+      if (user && result.items.length && before !== result.items.map(row => row.id).join(',')) {
+        animateVisible($(folded ? 'excluded-label' : 'available-label'), 'region');
+      }
       break;
     }
   } catch (error) {
@@ -661,9 +736,7 @@ function buildSlot(view, mode, label) {
   const state = el('div', '', 'preview-state');
   const status = el('p', '', 'quiet');
   const retry = button('重试预览', () => {
-    const focused = retry.matches(':focus-visible');
-    requestPreview(slot);
-    if (focused) preview.focus({preventScroll: true});
+    if (!slot.incoming) requestPreview(slot, {retrying: true});
   });
   retry.dataset.previewRetry = mode;
   describe(retry, `重试预览 · ${view.name} 的${label}`);
@@ -675,7 +748,10 @@ function buildSlot(view, mode, label) {
   pick.type = 'checkbox';
   pick.dataset.pick = mode;
   describe(pick, `选用${label} · ${view.name}`);
-  pick.addEventListener('change', () => changePick(view, `${mode}_pick`, pick.checked));
+  pick.addEventListener('change', () => {
+    view.pickTarget = pick;
+    changePick(view, `${mode}_pick`, pick.checked);
+  });
   pickLabel.append(pick, el('span', `选用${label}`));
   caption.append(pickLabel);
   figure.append(stage, caption);
@@ -683,16 +759,17 @@ function buildSlot(view, mode, label) {
   return slot;
 }
 
-function renderPreview(slot, message, failed = false) {
-  // Keep a valid hit target while a lazy image loads. A first-load failure replaces it with a retry button.
+function renderPreview(slot, message, {failed = false, retrying = false} = {}) {
+  // Keep the retry control and its focus until the request settles.
   show(slot.preview, Boolean(slot.image || (slot.url && !failed)));
   show(slot.state, Boolean(message));
   slot.state.classList.toggle('has-image', Boolean(slot.image));
   text(slot.status, message);
-  show(slot.retry, failed);
+  show(slot.retry, failed || retrying);
+  keepFocusWhileBusy(slot.retry, retrying);
 }
 
-function requestPreview(slot, animate = false) {
+function requestPreview(slot, {animate = false, retrying = false} = {}) {
   slot.incoming?.remove();
   if (!slot.url) return;
   const image = el('img');
@@ -703,16 +780,17 @@ function requestPreview(slot, animate = false) {
   image.dataset.pending = '';
   slot.incoming = image;
   image.addEventListener('load', async () => {
-    await image.decode().catch(() => {});
+    if (slot.image) await image.decode().catch(() => {});
     if (slot.incoming !== image) return;
     const previous = slot.image;
+    const focusPreview = document.activeElement === slot.retry;
     slot.incoming = null;
     slot.image = image;
     delete image.dataset.pending;
     renderPreview(slot, '');
+    if (focusPreview) slot.preview.focus({preventScroll: true});
     if (previous && animate && onScreen(slot.preview)) {
-      image.classList.add('preview-swap');
-      const fade = image.getAnimations()[0];
+      const fade = ui?.animateChange(image, 'media');
       if (fade) {
         void fade.finished.catch(() => {}).then(() => previous.remove());
         return;
@@ -724,13 +802,13 @@ function requestPreview(slot, animate = false) {
     if (slot.incoming !== image) return;
     slot.incoming = null;
     image.remove();
-    const focused = !slot.image && slot.preview.matches(':focus-visible');
-    renderPreview(slot, slot.image ? '更新的预览未能加载' : '预览未能加载', true);
+    const focused = !slot.image && document.activeElement === slot.preview;
+    renderPreview(slot, slot.image ? '更新的预览未能加载' : '预览未能加载', {failed: true});
     if (focused) slot.retry.focus({preventScroll: true});
   }, {once: true});
   image.src = retryURL(slot.url, slot.attempt++);
   slot.preview.append(image);
-  renderPreview(slot, slot.image ? '' : '正在加载预览…');
+  renderPreview(slot, slot.image && !retrying ? '' : '正在加载预览…', {retrying});
 }
 
 function updatePreview(view, mode, animate = false) {
@@ -742,9 +820,19 @@ function updatePreview(view, mode, animate = false) {
   slot.url = url;
   slot.attempt = 0;
   if (available) {
+    const retrying = document.activeElement === slot.retry;
     slot.unavailable = false;
-    requestPreview(slot, animate);
+    if (previewObserver && !slot.incoming && !slot.image && !retrying) {
+      // Start only the previews near the viewport when a whole page of files changes.
+      deferredPreviews.set(slot.figure, slot);
+      previewObserver.observe(slot.figure);
+      renderPreview(slot, '正在加载预览…');
+    } else {
+      requestPreview(slot, {animate, retrying});
+    }
   } else {
+    deferredPreviews.delete(slot.figure);
+    previewObserver?.unobserve(slot.figure);
     slot.unavailable = true;
     slot.preview.replaceChildren();
     slot.image = slot.incoming = null;
@@ -766,13 +854,7 @@ function makePhoto(row) {
   card.querySelector('.album-pair').append(view.crop.figure, view.full.figure);
   view.pickStatus = card.querySelector('.photo-pick-status');
   view.pickRetry = card.querySelector('[data-retry-pick]');
-  view.pickRetry.addEventListener('click', () => {
-    if (view.pickRetry.matches(':focus-visible')) {
-      const slot = view.picks?.uncertain.has('crop_pick') && !view.crop.pick.disabled ? view.crop : view.full;
-      slot.pick.focus({preventScroll: true});
-    }
-    void persistPicks(view);
-  });
+  view.pickRetry.addEventListener('click', () => void persistPicks(view));
   describe(view.pickRetry, `重试保存 ${name} 的选择`);
   view.edit = card.querySelector('[data-edit-crop]');
   view.edit.addEventListener('click', () => openEditor(view, 'edit', view.edit));
@@ -780,7 +862,7 @@ function makePhoto(row) {
   view.undoCrop.addEventListener('click', () => undoSavedCrop(view));
   view.undoFeedback = card.querySelector('.crop-undo-feedback');
   view.fold = card.querySelector('[data-photo-visibility]');
-  view.fold.addEventListener('click', () => changeVisibility(view, isFolded(view.row) ? 'show' : 'hide'));
+  view.fold.addEventListener('click', () => changeVisibility(view));
   view.notes = card.querySelector('.photo-note');
   view.note = card.querySelector('.note-input');
   view.note.dataset.noteId = id;
@@ -794,24 +876,34 @@ function makePhoto(row) {
     event.preventDefault();
     void saveNote(view);
   });
-  view.noteDiscard.addEventListener('click', () => {
-    if (view.noteDiscard.matches(':focus-visible')) view.note.focus({preventScroll: true});
-    setNoteDraft(view, view.row.note || '');
-  });
+  view.noteDiscard.addEventListener('click', () => void discardNote(view));
   if (session.notes[view.key]) view.notes.open = true;
   return view;
 }
 
 function reconcileCards(pane, rows) {
   const container = pane.cards;
-  const wanted = new Set();
-  rows.forEach((row, index) => {
+  const focused = container.contains(document.activeElement) ? document.activeElement : null;
+  let picksInvalidated = false;
+  const cards = rows.map(row => {
     const id = String(row.id);
     const view = views.get(id) || makePhoto(row);
     views.set(id, view);
     view.page = pane.page;
-    wanted.add(view.card);
     const previous = view.row;
+    const newSource = sourceVersion(row) !== sourceVersion(previous);
+    if (newSource) {
+      for (const slot of [view.crop, view.full]) {
+        slot.preview.replaceChildren();
+        slot.image = slot.incoming = null;
+        slot.url = '';
+      }
+    }
+    if (view.picks && (newSource || !row.width || (!row.box && view.picks.desired.crop_pick))) {
+      view.picks = null;
+      view.pickNotice = newSource ? '原图已更新。请重新查看照片后再选择。' : '可选图片已更新。请重新查看照片后再选择。';
+      picksInvalidated = true;
+    }
     if (view.picks || view.cropSaving) row.crop_pick = previous.crop_pick;
     if (view.picks) row.full_pick = previous.full_pick;
     if (view.noteSaving) row.note = previous.note;
@@ -834,18 +926,41 @@ function reconcileCards(pane, rows) {
       storeSession();
     }
     renderPhoto(view);
-    if (container.children[index] !== view.card) container.insertBefore(view.card, container.children[index] || null);
     if (editor?.view === view) renderEditor();
+    return view.card;
   });
-  for (const node of [...container.children]) {
-    if (!wanted.has(node)) node.remove();
+  if (picksInvalidated) {
+    pickVersion++;
+    void loadAlbums();
+  }
+  if (!cards.some(card => card.parentElement === container)) {
+    container.replaceChildren(...cards);
+  } else {
+    // Remove departed rows first so surviving notes keep focus and their text selection.
+    const wanted = new Set(cards);
+    for (const node of [...container.children]) {
+      if (!wanted.has(node)) node.remove();
+    }
+    cards.forEach((card, index) => {
+      const next = container.children[index];
+      if (next !== card) container.insertBefore(card, next || null);
+    });
+  }
+  if (focused && document.activeElement === document.body) {
+    const retained = container.contains(focused) && !focused.matches(':disabled') && focused.getClientRects().length;
+    const target = retained ? focused : paneHeading(pane);
+    target.focus();
   }
 }
 
 function pruneViews() {
   if (panes.some(pane => pane.loading)) return;
   for (const [id, view] of views) {
-    if (!view.card.isConnected && !view.picks && !view.noteSaving && !view.cropSaving && !view.visibilitySaving && editor?.view !== view) {
+    if (!view.card.isConnected && !view.picks && !view.noteSaving && !view.cropSaving && !view.visibilitySaving && !view.visibilityMove && editor?.view !== view) {
+      for (const {figure} of [view.crop, view.full]) {
+        deferredPreviews.delete(figure);
+        previewObserver?.unobserve(figure);
+      }
       views.delete(id);
     }
   }
@@ -873,17 +988,23 @@ function renderPhoto(view, animateCrop = false) {
   text(view.edit, draft ? '继续方裁草稿' : '调整方裁');
   describe(view.edit, `${view.edit.textContent} · ${view.name}`);
   const foldLabel = isFolded(view.row) ? '移到可用' : '折叠此图';
-  text(view.fold, view.visibilitySaving ? '正在保存…' : foldLabel);
-  describe(view.fold, `${foldLabel} · ${view.name}`);
-  view.fold.toggleAttribute('aria-busy', Boolean(view.visibilitySaving));
-  if (view.visibilitySaving) view.fold.setAttribute('aria-disabled', 'true');
-  else view.fold.removeAttribute('aria-disabled');
+  const moveLabel = view.visibilitySaving ? '正在保存…' : (view.visibilityMove ? '重试移动' : foldLabel);
+  text(view.fold, moveLabel);
+  describe(view.fold, `${moveLabel} · ${view.name}`);
+  keepFocusWhileBusy(view.fold, Boolean(view.visibilitySaving));
 }
 
 async function writePhoto(view, changes) {
   const {id, media_version} = view.row;
-  await api('choose', null, {id, media_version, ...changes});
+  await api('choose', null, {id, media_version, project_key: overview?.project_key, ...changes});
   writeVersion++;
+}
+
+async function readPhoto(view) {
+  const {items} = await api('page', {library: view.library, album: view.album, page: view.page, hidden: Number(isFolded(view.row))});
+  const row = items.find(item => item.id === view.row.id && item.relative === view.row.relative);
+  if (!row) throw new Error('图片已移出当前页，请找到照片后重试。');
+  return row;
 }
 
 function renderPicks(view) {
@@ -895,17 +1016,29 @@ function renderPicks(view) {
     disable(slot.pick, !slot.url || Boolean(view.cropSaving));
   });
   const error = view.picks?.error;
-  const message = error ? `选择未保存。${error}` : (view.picks?.running ? '正在保存选择…' : (view.pickSaved ? '选择已保存' : ''));
+  const running = Boolean(view.picks?.running);
+  const retrying = running && !view.pickRetry.hidden;
+  const showRetry = Boolean(error) || retrying;
+  const focus = !showRetry && document.activeElement === view.pickRetry;
+  const message = error ? `无法确认选择是否保存。${error}` : (running ? '正在保存选择…' : (view.pickNotice || (view.pickSaved ? '选择已保存' : '')));
   text(view.pickStatus, message);
-  show(view.pickRetry, Boolean(error));
-  view.pickStatus.toggleAttribute('data-error', Boolean(error));
+  show(view.pickRetry, showRetry);
+  keepFocusWhileBusy(view.pickRetry, retrying);
+  if (focus) {
+    const pick = view.pickTarget && !view.pickTarget.disabled ? view.pickTarget : slots.find(slot => !slot.pick.disabled)?.pick;
+    const target = view.pickNotice && !view.full.preview.hidden ? view.full.preview : pick;
+    (target || view.fold).focus({preventScroll: true});
+  }
+  view.pickStatus.toggleAttribute('data-error', Boolean(error || view.pickNotice));
   renderCropUndo(view);
 }
 
 function changePick(view, key, checked) {
+  view.pickNotice = '';
+  view.pickSaved = false;
   view.picks ||= {
     desired: {crop_pick: Boolean(view.row.crop_pick), full_pick: Boolean(view.row.full_pick)},
-    uncertain: new Set(), revision: 0,
+    mediaVersion: view.row.media_version, uncertain: new Set(), revision: 0,
   };
   view.picks.desired[key] = checked;
   view.picks.revision++;
@@ -944,13 +1077,21 @@ async function persistPicks(view, animateCount = false) {
       const revision = picks.revision;
       const patch = Object.fromEntries(keys.map(key => [key, picks.desired[key]]));
       try {
-        await writePhoto(view, patch);
+        await writePhoto(view, {...patch, media_version: picks.mediaVersion});
+        if (view.picks !== picks) return;
         applySelectionChange(view, patch);
         for (const key of keys) picks.uncertain.delete(key);
         saved = true;
       } catch (error) {
-        // A lost response may follow a committed write. Retrying the final desired values is safe.
+        if (view.picks !== picks) return;
+        // A lost response may follow a committed write. Retry the final values on the same source.
         for (const key of keys) picks.uncertain.add(key);
+        if (error.status === 400 || error.status === 409) {
+          view.picks = null;
+          view.pickNotice = `选择无法保存。${error.message}。请重新查看照片后再选择。`;
+          if (view.library === library && view.album === album) reloadPhotoPages();
+          return;
+        }
         if (revision === picks.revision) {
           picks.error = error.message;
           return;
@@ -961,7 +1102,7 @@ async function persistPicks(view, animateCount = false) {
     picks.running = false;
     renderPicks(view);
     renderCommands();
-    if (saved && view.library === library) void loadAlbums();
+    if ((saved || view.pickNotice) && view.library === library) void loadAlbums();
     if (editor?.view === view) renderEditor();
     pruneViews();
   }
@@ -971,21 +1112,35 @@ function renderNote(view) {
   const draft = session.notes[view.key];
   const value = draft ? draft.value : (view.row.note || '');
   const dirty = Boolean(draft);
+  const busy = Boolean(view.noteSaving);
   if (view.note.value !== value) view.note.value = value;
   text(view.noteState, dirty ? '未保存' : (value ? '已保存' : ''));
   view.noteState.toggleAttribute('data-draft', dirty);
-  const message = view.noteSaving ? '正在保存标注…' : (view.noteError || '');
+  let message = view.noteError || '';
+  if (view.noteSaving === 'save') message = '正在保存标注…';
+  else if (view.noteSaving === 'discard') message = '正在读取已保存的标注…';
+  else if (!message && draft?.pending) message = '上一次保存结果尚未确认，请重试。';
+  else if (!message && view.noteSaved) message = '标注已保存。';
   text(view.noteFeedback, message);
   view.noteFeedback.toggleAttribute('data-error', Boolean(view.noteError));
-  text(view.noteSave, view.noteError ? '重试保存标注' : '保存标注');
-  disable(view.noteSave, !dirty || Boolean(view.noteSaving));
-  show(view.noteDiscard, dirty && !view.noteSaving);
+  text(view.noteSave, draft?.pending && view.noteSaving !== 'save' ? '重试保存标注' : '保存标注');
+  disable(view.noteSave, !dirty);
+  keepFocusWhileBusy(view.noteSave, busy);
+  show(view.noteDiscard, dirty);
+  keepFocusWhileBusy(view.noteDiscard, busy);
 }
 
 function setNoteDraft(view, value) {
-  if (value === (view.row.note || '')) delete session.notes[view.key];
-  else session.notes[view.key] = {library: view.library, value};
+  const pending = Boolean(session.notes[view.key]?.pending);
+  if (!pending && value === (view.row.note || '')) {
+    // The action may disappear as its draft clears.
+    if ([view.noteSave, view.noteDiscard].includes(document.activeElement)) view.note.focus({preventScroll: true});
+    delete session.notes[view.key];
+  } else {
+    session.notes[view.key] = {library: view.library, value, pending};
+  }
   view.noteError = '';
+  view.noteSaved = false;
   scheduleSessionSave();
   renderNote(view);
   renderCommands();
@@ -995,23 +1150,57 @@ async function saveNote(view) {
   const draft = session.notes[view.key];
   if (!draft || view.noteSaving) return;
   const {value} = draft;
-  if (view.noteSave.matches(':focus-visible')) view.note.focus({preventScroll: true});
-  view.noteSaving = true;
+  // Until the response arrives, even an edit back to the old value may require a write.
+  draft.pending = true;
+  storeSession();
+  view.noteSaving = 'save';
   view.noteError = '';
   renderNote(view);
   renderCommands();
   try {
     await writePhoto(view, {note: value});
     view.row.note = value;
-    setNoteDraft(view, view.note.value);
+    const latest = session.notes[view.key];
+    latest.pending = false;
+    setNoteDraft(view, latest.value);
+    view.noteSaved = !session.notes[view.key];
+    storeSession();
   } catch (error) {
-    view.noteError = `标注未保存。${error.message}`;
+    view.noteError = `无法确认标注是否保存。${error.message}`;
+    if ((error.status === 400 || error.status === 409) && view.library === library && view.album === album) reloadPhotoPages();
   } finally {
     view.noteSaving = false;
     renderNote(view);
     renderCommands();
     pruneViews();
   }
+}
+
+async function discardNote(view) {
+  const draft = session.notes[view.key];
+  if (!draft || view.noteSaving) return;
+  if (draft.pending) {
+    view.noteSaving = 'discard';
+    view.noteError = '';
+    renderNote(view);
+    renderCommands();
+    try {
+      const row = await readPhoto(view);
+      if (session.notes[view.key] !== draft) return;
+      view.row.note = row.note;
+      draft.pending = false;
+    } catch (error) {
+      view.noteError = `无法读取已保存的标注。${error.message}`;
+      return;
+    } finally {
+      view.noteSaving = false;
+      renderNote(view);
+      renderCommands();
+      pruneViews();
+    }
+  }
+  setNoteDraft(view, view.row.note || '');
+  storeSession();
 }
 
 function refreshVisibility(view, wasFolded) {
@@ -1021,39 +1210,63 @@ function refreshVisibility(view, wasFolded) {
   reloadPhotoPages();
 }
 
-async function changeVisibility(view, visibility, undo) {
+function visibilityRequest(row, visibility, expected) {
+  return {visibility, expected_visibility: expected, media_version: row.media_version,
+    project_key: overview?.project_key, request_id: crypto.randomUUID()};
+}
+
+async function changeVisibility(view, undo) {
   if (view.visibilitySaving) return;
-  const previous = view.row.visibility;
-  const wasFolded = isFolded(view.row);
-  const picked = isPicked(view.row);
-  const focusOrigin = undo ? $('undo-visibility') : view.fold;
-  const shouldMoveFocus = () => focusOrigin.matches(':focus-visible');
+  const row = view.row;
+  const wasFolded = isFolded(row);
+  const move = undo?.request || view.visibilityMove || visibilityRequest(row, wasFolded ? 'show' : 'hide', row.visibility);
+  const undoButton = $('undo-visibility');
+  const retainUndoFocus = () => undo && undo === undoVisibility && document.activeElement === undoButton;
+  views.set(view.id, view);
   view.visibilitySaving = true;
   renderPhoto(view);
+  renderVisibilityUndo();
   renderCommands();
   try {
-    await writePhoto(view, {visibility});
-    applySelectionChange(view, {visibility});
-    const focus = shouldMoveFocus();
+    await writePhoto(view, move);
+    applySelectionChange(view, {visibility: move.visibility});
+    view.visibilityMove = null;
+    const losingCard = view.card.contains(document.activeElement) && wasFolded !== isFolded(view.row);
     if (undo) {
+      const focus = retainUndoFocus() || losingCard;
       announce(`已撤销 ${view.name} 的移动。`, {undo: undoVisibility === undo ? null : undefined});
-      if (focus && view.library === library && view.album === album) $('available-label').focus({preventScroll: true});
+      if (focus) focusAlbumHeading();
     } else {
       const message = isFolded(view.row) ? `已折叠 ${view.name}。` : `已将 ${view.name} 移到可用图片。`;
-      const action = {name: view.name, run: () => changeVisibility(views.get(view.id) || view, previous, action)};
-      announce(message, {undo: action, focusUndo: focus});
+      const action = {
+        id: view.id, name: view.name,
+        request: visibilityRequest(row, move.expected_visibility, move.visibility),
+        run: () => changeVisibility(views.get(view.id) || view, action),
+      };
+      announce(message, {undo: action, focusUndo: losingCard || document.activeElement === undoButton});
     }
     refreshVisibility(view, wasFolded);
   } catch (error) {
-    const retry = undo === undoVisibility ? undo : undefined;
-    announce(`${undo ? '无法撤销移动。' : '无法移动图片。'}${error.message}`, {error: true, undo: retry, focusUndo: Boolean(retry && shouldMoveFocus())});
+    const rejected = error.status === 400 || error.status === 409;
+    const focus = rejected && retainUndoFocus();
+    if (undo) undo.retry = !rejected;
+    else view.visibilityMove = rejected ? null : move;
+    const message = undo ? '无法撤销移动。' : '无法确认移动结果。';
+    announce(`${message}${error.message}`, {error: true, undo: rejected && undo === undoVisibility ? null : undefined});
+    if (focus) focusAlbumHeading();
+    if (rejected && view.library === library && view.album === album) reloadPhotoPages();
   } finally {
     view.visibilitySaving = false;
     renderPhoto(view);
+    renderVisibilityUndo();
     renderCommands();
-    if ((picked || isPicked(view.row)) && view.library === library) void loadAlbums();
+    if ((isPicked(row) || isPicked(view.row)) && view.library === library) void loadAlbums();
     pruneViews();
   }
+}
+
+function focusAlbumHeading() {
+  $(album ? 'available-label' : 'album-title').focus();
 }
 
 function sourceVersion(row) {
@@ -1093,6 +1306,7 @@ function openEditor(view, mode, opener) {
   editor = {view, mode, opener};
   if (mode === 'edit') beginCrop();
   else renderEditorMode();
+  dialog.inert = false;
   dialog.showModal();
   loadEditorMedia();
 }
@@ -1123,7 +1337,7 @@ function renderEditorMode() {
   text($('editor-source'), `${view.name} · ${width} × ${height}`);
   editorImage.alt = mode === 'crop' ? `${view.name} 的方裁` : `${view.name} 的原图`;
   const ratio = mode === 'crop' ? 1 : width / height;
-  $('editor-frame').style.setProperty('--image-ratio', ratio);
+  cropFrame.style.setProperty('--image-ratio', ratio);
   show($('edit-from-preview'), mode !== 'edit' && canCrop(view.row));
   show($('editor-controls'), mode === 'edit');
   show(cropOutline, false);
@@ -1132,8 +1346,10 @@ function renderEditorMode() {
 
 function closeEditor() {
   if (!editor) return;
-  const {opener} = editor;
+  const {opener, drag} = editor;
+  if (drag) finishCropDrag();
   editor = null;
+  dialog.inert = true;
   dialog.close();
   if (opener?.isConnected && opener.getClientRects().length) opener.focus({preventScroll: true});
   else if (album) $('available-label').focus({preventScroll: true});
@@ -1186,6 +1402,7 @@ function renderEditor() {
     !(request && matchesCrop(view.row, requestedCrop(request, draft)));
   const saving = Boolean(view.cropSaving);
   const locked = saving || Boolean(request);
+  const dragging = Boolean(editor.drag);
   const ready = editor.mediaState === 'ready';
   const valid = ready && !sourceChanged;
   show(cropOutline, Boolean(draft.box && valid));
@@ -1201,7 +1418,7 @@ function renderEditor() {
       if (input.max !== String(limits[index])) input.max = limits[index];
       if (input.value !== value) input.value = value;
       text(rangeValues[index], `${value} px`);
-      disable(input, !valid || locked || Number(input.max) === Number(input.min));
+      disable(input, !valid || locked || dragging || Number(input.max) === Number(input.min));
     }
     cropOutline.style.left = `${100 * x / source.width}%`;
     cropOutline.style.top = `${100 * y / source.height}%`;
@@ -1211,16 +1428,18 @@ function renderEditor() {
   const hasDraft = Boolean(stored);
   const canReset = draft.manual && (Boolean(view.row.auto_box) || (saved.manual && Object.hasOwn(view.row, 'auto_box')));
   show($('reset-box'), canReset);
-  disable($('reset-box'), !valid || locked);
+  disable($('reset-box'), !valid || locked || dragging);
   show($('discard-box'), hasDraft);
-  disable($('discard-box'), saving);
+  disable($('discard-box'), saving || dragging);
   text($('discard-box'), cropChanged || sourceChanged || request ? '放弃草稿并载入最新方裁' : '放弃草稿');
   show($('start-box'), !draft.box);
   disable($('start-box'), !valid || locked);
   const undo = session.cropUndos[view.key];
   const undoPending = undo?.request && !undo.conflict;
-  disable($('save-box'), !valid || cropChanged || !changed || saving || undoPending || Boolean(stored?.conflict || view.picks));
-  text($('save-box'), saving ? '正在保存…' : (request || editor.error ? '重试保存方裁' : '保存方裁'));
+  const save = $('save-box');
+  disable(save, !saving && (!valid || cropChanged || !changed || undoPending || Boolean(stored?.conflict || view.picks)));
+  keepFocusWhileBusy(save, saving || dragging);
+  text(save, saving ? '正在保存…' : (request || editor.error ? '重试保存方裁' : '保存方裁'));
   let status = '';
   if (view.picks) status = view.picks.error ? '请先返回图片卡片，处理未保存的选择。' : '正在保存训练图片选择…';
   else if (undoPending) status = '请先返回图片卡片，重试撤销方裁。';
@@ -1253,7 +1472,7 @@ function setCropDraft(draft) {
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
 
-function adjustCrop(x, y, side, resize = false) {
+function adjustCrop(x, y, side, resize = false, preview = false) {
   const {view, source, draft} = editor;
   if (view.cropSaving || cropDraft(view)?.request || source.version !== sourceVersion(view.row) || editor.mediaState !== 'ready') return;
   const max = resize ? Math.min(source.width - x, source.height - y) : Math.min(source.width, source.height);
@@ -1262,32 +1481,82 @@ function adjustCrop(x, y, side, resize = false) {
   y = clamp(y, 0, source.height - side);
   const adjusted = {manual: true, box: [x, y, side]};
   if (String(adjusted.box) === String(draft.box)) return;
-  setCropDraft(String(adjusted.box) === String(editor.saved.box) ? editor.saved : adjusted);
+  const next = String(adjusted.box) === String(editor.saved.box) ? editor.saved : adjusted;
+  if (preview) {
+    editor.draft = next;
+    renderEditor();
+  } else {
+    setCropDraft(next);
+  }
+}
+
+function pointInImage({clientX, clientY}, source) {
+  const rect = cropFrame.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  return [(clientX - rect.left) * source.width / rect.width, (clientY - rect.top) * source.height / rect.height];
 }
 
 function startCropDrag(event) {
   if (!editor?.draft.box || editor.view.cropSaving || cropDraft(editor.view)?.request || editor.drag || event.button !== 0) return;
+  const origin = pointInImage(event, editor.source);
+  if (!origin) return;
   event.preventDefault();
   const resize = event.target === cropHandle;
   (resize ? cropHandle : cropOutline).focus({preventScroll: true});
   cropOutline.setPointerCapture(event.pointerId);
-  const rect = $('editor-frame').getBoundingClientRect();
-  editor.drag = {id: event.pointerId, x: event.clientX, y: event.clientY, rect, box: editor.draft.box, resize};
+  editor.drag = {id: event.pointerId, origin, pointer: event, draft: editor.draft, resize, frame: 0};
+  cropOutline.dataset.dragging = resize ? 'resize' : 'move';
+  renderEditor();
+}
+
+function updateCropDrag(drag) {
+  const point = pointInImage(drag.pointer, editor.source);
+  if (!point) return;
+  const [x, y, side] = drag.draft.box;
+  const dx = point[0] - drag.origin[0];
+  const dy = point[1] - drag.origin[1];
+  // Project the pointer onto the square's diagonal so the side changes continuously.
+  if (drag.resize) adjustCrop(x, y, side + (dx + dy) / 2, true, true);
+  else adjustCrop(x + dx, y + dy, side, false, true);
+}
+
+function queueCropDrag() {
+  const drag = editor?.drag;
+  if (!drag || drag.frame) return;
+  drag.frame = requestAnimationFrame(() => {
+    drag.frame = 0;
+    updateCropDrag(drag);
+  });
 }
 
 function moveCropDrag(event) {
   const drag = editor?.drag;
   if (!drag || drag.id !== event.pointerId) return;
-  const [x, y, side] = drag.box;
-  const dx = (event.clientX - drag.x) * editor.source.width / drag.rect.width;
-  const dy = (event.clientY - drag.y) * editor.source.height / drag.rect.height;
-  if (drag.resize) adjustCrop(x, y, side + (Math.abs(dx) > Math.abs(dy) ? dx : dy), true);
-  else adjustCrop(x + dx, y + dy, side);
+  drag.pointer = event;
+  queueCropDrag();
+}
+
+function finishCropDrag(event) {
+  const drag = editor?.drag;
+  if (!drag || (event && drag.id !== event.pointerId)) return;
+  cancelAnimationFrame(drag.frame);
+  const dropped = event?.type === 'pointerup';
+  if (dropped) {
+    drag.pointer = event;
+    updateCropDrag(drag);
+  } else {
+    editor.draft = drag.draft;
+  }
+  editor.drag = null;
+  delete cropOutline.dataset.dragging;
+  if (cropOutline.hasPointerCapture(drag.id)) cropOutline.releasePointerCapture(drag.id);
+  if (sameCrop(editor.draft, drag.draft)) renderEditor();
+  else setCropDraft(editor.draft);
 }
 
 function cropKeys(event) {
   const movement = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[event.key];
-  if (!movement || !editor?.draft.box) return;
+  if (!movement || !editor?.draft.box || editor.drag) return;
   event.preventDefault();
   const amount = event.shiftKey ? 10 : 1;
   const [dx, dy] = movement;
@@ -1321,7 +1590,8 @@ function renderCropUndo(view) {
 
 function cropRequest(view, before, after, token) {
   const expected = {crop_pick: Boolean(view.row.crop_pick), ...before};
-  const payload = {id: view.row.id, request_id: crypto.randomUUID(), expected_crop: expected, box: after.manual ? after.box : null};
+  const payload = {id: view.row.id, project_key: overview?.project_key, request_id: crypto.randomUUID(),
+    expected_crop: expected, box: after.manual ? after.box : null};
   if (token) payload.media_version = token;
   if ('crop_pick' in after) payload.crop_pick = after.crop_pick;
   return payload;
@@ -1330,9 +1600,7 @@ function cropRequest(view, before, after, token) {
 async function writeCrop(view, record, before, after, token) {
   if (record.request) {
     // Read the photo from its last known page. A moved or missing row cannot confirm a write.
-    const {items} = await api('page', {library: view.library, album: view.album, page: view.page, hidden: Number(isFolded(view.row))});
-    const row = items.find(item => item.id === view.row.id && item.relative === view.row.relative);
-    if (!row) throw new Error('图片已移出当前页，请找到照片后重试。');
+    const row = await readPhoto(view);
     if (sourceVersion(row) !== record.version || (!matchesCrop(row, record.request.expected_crop) &&
         !matchesCrop(row, requestedCrop(record.request, after)))) {
       throw new Error('方裁或选择已在其他页面更新，请重新打开照片。');
@@ -1387,7 +1655,8 @@ async function undoSavedCrop(view) {
 }
 
 async function saveCrop() {
-  if (!editor || $('save-box').disabled) return;
+  const save = $('save-box');
+  if (!editor || save.disabled || editor.drag || editor.view.cropSaving) return;
   const edit = editor;
   const {view, draft, source} = edit;
   const before = {manual: edit.saved.manual, box: edit.saved.box};
@@ -1419,7 +1688,9 @@ async function saveCrop() {
     view.cropSaving = false;
     renderPhoto(view);
     if (!edit.error && editor === edit) closeEditor();
+    const focused = editor === edit && document.activeElement === save;
     renderEditor();
+    if (focused && save.disabled) ($('discard-box').hidden ? $('close-editor') : $('discard-box')).focus();
     renderCommands();
     if ((edit.error || 'crop_pick' in after) && view.library === library) void loadAlbums();
     pruneViews();
@@ -1459,7 +1730,7 @@ $('view-folded').addEventListener('click', () => {
 });
 excluded.addEventListener('toggle', () => {
   if (excluded.open && !excluded.hidden) {
-    if (foldedPane.cards.childElementCount) animateVisible(foldedPane.cards, 'region');
+    if (foldedPane.cards.childElementCount) animateVisible($('excluded-label'), 'region');
     void loadPane(foldedPane, {user: true});
   } else {
     foldedPane.request++;
@@ -1494,9 +1765,11 @@ for (const range of ranges) {
 }
 cropOutline.addEventListener('pointerdown', startCropDrag);
 cropOutline.addEventListener('pointermove', moveCropDrag);
-cropOutline.addEventListener('lostpointercapture', event => {
-  if (editor?.drag?.id === event.pointerId) editor.drag = null;
-});
+for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  cropOutline.addEventListener(event, finishCropDrag);
+}
+dialog.addEventListener('scroll', queueCropDrag, {passive: true});
+window.addEventListener('resize', queueCropDrag, {passive: true});
 cropOutline.addEventListener('keydown', cropKeys);
 $('start-box').addEventListener('click', () => {
   setCropDraft(suggestedCrop(editor.view.row));
@@ -1518,4 +1791,5 @@ $('discard-box').addEventListener('click', () => {
 });
 $('save-box').addEventListener('click', saveCrop);
 
+offerLegacyDraftDownload();
 void loadOverview();

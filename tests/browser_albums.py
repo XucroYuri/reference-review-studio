@@ -117,7 +117,7 @@ def verify_crop(page, card, library, row_id):
     changes = {'id': row_id, 'box': other_box, 'media_version': current['media_version'],
                'expected_crop': {'manual': True, 'box': independent}}
     for patch in ({'media_version': 'previous-source-version'}, {}):
-        response = page.request.post(choose, data={**changes, **patch}, timeout=6000)
+        response = page.request.post(choose, headers={'X-Review-Project': api(page, '/api/albums/status')['project_key']}, data={**changes, **patch}, timeout=6000)
         if patch:
             assert response.status == 400, response.text()
             assert saved_album_row(page, library, row_id)['box'] == independent
@@ -139,6 +139,66 @@ def verify_crop(page, card, library, row_id):
     expect(editor).to_be_hidden()
     automatic = saved_album_row(page, library, row_id)
     assert automatic['box'] == AUTOMATIC_BOX and not automatic['manual_crop']
+
+
+def verify_crop_drag_continuity(page, card):
+    desktop = page.viewport_size
+    page.set_viewport_size({'width': 375, 'height': 430})
+    card.locator('[data-edit-crop]').click()
+    editor = page.locator('#editor')
+    outline = page.locator('#crop-outline')
+    handle = page.locator('#crop-handle')
+    frame = page.locator('#editor-frame')
+    expect(outline).to_be_visible()
+    page.locator('#editor-source').evaluate("node => node.textContent = '长文件名'.repeat(60) + ' · 240 × 300'")
+    outline.scroll_into_view_if_needed()
+    initial = box_values(page)
+    outline.evaluate('''node => node.addEventListener('pointerdown', event => {
+        node.dataset.testPointer = event.pointerId;
+    })''')
+
+    def mouse_down(control):
+        bounds = control.bounding_box()
+        point = bounds['x'] + bounds['width'] / 2, bounds['y'] + bounds['height'] / 2
+        page.mouse.move(*point)
+        page.mouse.down()
+        return point
+
+    def cancel_drag():
+        pointer = int(outline.get_attribute('data-test-pointer'))
+        outline.dispatch_event('pointercancel', {'pointerId': pointer, 'pointerType': 'mouse'})
+        page.mouse.up()
+        assert box_values(page) == initial
+
+    for sign in (-1, 1):
+        handle.scroll_into_view_if_needed()
+        width = frame.bounding_box()['width']
+        height = frame.bounding_box()['height']
+        x, y = mouse_down(handle)
+        sizes = []
+        for distance in (24, 26):
+            page.mouse.move(x + sign * 25 * width / 240, y - sign * distance * height / 300)
+            page.evaluate('new Promise(requestAnimationFrame)')
+            sizes.append(box_values(page))
+        assert all(box[:2] == initial[:2] and abs(box[2] - initial[2]) <= 2 for box in sizes)
+        assert abs(sizes[1][2] - sizes[0][2]) <= 2
+        cancel_drag()
+
+    outline.scroll_into_view_if_needed()
+    before = frame.bounding_box()
+    mouse_down(outline)
+    editor.evaluate('node => node.scrollTop += 20')
+    page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+    after = frame.bounding_box()
+    distance = (before['y'] - after['y']) * 300 / before['height']
+    assert distance > 4
+    x, y, side = box_values(page)
+    assert x == initial[0] and side == initial[2] and abs(y - initial[1] - distance) < 2
+    cancel_drag()
+    page.keyboard.press('Escape')
+    expect(editor).to_be_hidden()
+    expect(card.locator('[data-edit-crop]')).to_have_text('调整方裁')
+    page.set_viewport_size(desktop)
 
 
 def verify_crop_recovery(page, card, library, row_id):
@@ -169,8 +229,9 @@ def verify_crop_recovery(page, card, library, row_id):
     expect(page.locator('#crop-outline')).to_be_visible()
     page.locator('#reset-box').click()
     page.route('**/api/albums/choose', commit_and_drop, times=1)
-    save.click()
+    press_retry(page, save)
     expect(page.locator('#editor-error')).to_contain_text('无法确认')
+    expect(save).to_be_focused()
     cleared = saved_album_row(page, library, row_id)
     assert cleared['box'] is None and not cleared['crop_pick']
 
@@ -207,12 +268,14 @@ def verify_conflicted_crop_recovery(page, card, albums, library, row_id):
     original = {}
 
     def external_crop(box, crop_pick=False):
-        response = page.request.post(choose, data={'id': row_id, 'box': box, 'crop_pick': crop_pick}, timeout=6000)
+        response = page.request.post(choose, headers={'X-Review-Project': api(page, '/api/albums/status')['project_key']}, data={'id': row_id, 'box': box, 'crop_pick': crop_pick}, timeout=6000)
         assert response.ok, response.text()
 
     def stored_draft():
-        return page.evaluate('''id => Object.values(JSON.parse(sessionStorage.getItem('album-workspace')).crops)
-            .find(draft => draft.request?.request_id === id)''', original['request_id'])
+        status = api(page, '/api/albums/status')
+        key = f'album-workspace:{status["project_key"]}'
+        return page.evaluate('''([key, id]) => Object.values(JSON.parse(sessionStorage.getItem(key)).crops)
+            .find(draft => draft.request?.request_id === id)''', [key, original['request_id']])
 
     def reopen_draft():
         page.reload()
@@ -367,6 +430,162 @@ def verify_selection(page, card, second, library, row_id):
     return note_text
 
 
+def verify_note_recovery(page, card, library, row_id):
+    note = card.locator('textarea')
+    save = card.locator('[data-save-note]')
+    summary = card.locator('.photo-note > summary')
+    summary.click()
+    original = saved_album_row(page, library, row_id)['note']
+    for change, commit in (('换行\n合成内容', False), ('长' * 3999 + '。', True)):
+        note.fill(change)
+        held = []
+        page.route('**/api/albums/choose', lambda route: held.append(route), times=1)
+        press_retry(page, save)
+        wait_routings(page, held)
+        expect(save).to_be_focused()
+        expect(save).to_be_disabled()
+        note.fill(original)
+        note.evaluate('node => node.setSelectionRange(0, 0)')
+        route = held.pop()
+        if commit:
+            assert route.fetch().ok
+        route.abort()
+        expect(save).to_have_text('重试保存标注')
+        expect(note).to_have_value(original)
+        expect(note).to_be_focused()
+        assert note.evaluate('node => node.selectionStart') == 0
+        assert saved_album_row(page, library, row_id)['note'] == (change if commit else original)
+        if commit:
+            page.reload()
+            expect(save).to_have_text('重试保存标注')
+            expect(note).to_have_value(original)
+        with saved_post(page, 'albums/choose'):
+            press_retry(page, save)
+        expect(save).to_be_disabled()
+        expect(note).to_be_focused()
+        assert saved_album_row(page, library, row_id)['note'] == original
+    summary.click()
+
+
+def verify_legacy_draft_download(page, card, library, row_id):
+    download_link = page.get_by_role('link', name='下载旧版草稿')
+
+    def open_with_legacy(raw):
+        page.evaluate('''raw => {
+            if (raw === null) sessionStorage.removeItem('album-workspace');
+            else sessionStorage.setItem('album-workspace', raw);
+        }''', raw)
+        page.reload()
+
+    for raw in (None, '{broken', json.dumps({'library': library, 'notes': {}, 'crops': {}, 'cropUndos': {}}),
+                json.dumps({'notes': {'invalid': None}, 'crops': {'invalid': {'box': 'bad'}}})):
+        open_with_legacy(raw)
+        expect(download_link).to_be_hidden()
+
+    row = saved_album_row(page, library, row_id)
+    key = json.dumps([library, str(row_id), row['relative']], ensure_ascii=False, separators=(',', ':'))
+    crop = {'manual': False, 'box': row['box']}
+    request = {'id': row_id, 'request_id': 'synthetic-receipt', 'media_version': row['media_version'],
+               'expected_crop': crop, 'box': None}
+    records = (
+        {'notes': {key: {'library': library, 'value': ''}}},
+        {'crops': {key: {'library': library, 'version': row['media_version'], 'manual': True, 'box': [20, 30, 120]}}},
+        {'cropUndos': {key: {'request': request}}},
+        {'notes': {key: {'library': library, 'value': '旧版合成标注\n下一行'}}},
+    )
+    for value in records:
+        raw = json.dumps({'library': library, 'albums': {library: ALBUM_NAME}, **value}, ensure_ascii=False, indent=2) + '\n'
+        open_with_legacy(raw)
+        expect(download_link).to_be_visible()
+        expect(card.locator('textarea')).to_be_hidden()
+        expect(card.locator('[data-edit-crop]')).to_have_text('调整方裁')
+        expect(card.locator('[data-undo-crop]')).to_be_hidden()
+        with page.expect_download() as event:
+            download_link.press('Enter')
+        assert event.value.suggested_filename == 'album-drafts-legacy.json'
+        assert event.value.path().read_bytes() == raw.encode('utf-8')
+        assert page.evaluate("sessionStorage.getItem('album-workspace')") == raw
+
+    page.route('**/api/albums/status', fail_album_request, times=1)
+    page.reload()
+    expect(page.locator('#retry-status')).to_be_visible()
+    expect(download_link).to_be_visible()
+    page.reload()
+    assert page.evaluate("sessionStorage.getItem('album-workspace')") == raw
+
+
+def verify_project_draft(page, card, library, row_id):
+    # Change the project identity while preserving the origin, library, and photo ID.
+    legacy = page.evaluate("sessionStorage.getItem('album-workspace')")
+    note = card.locator('textarea')
+    card.locator('.photo-note > summary').click()
+    draft = '工作区 A 的合成草稿'
+    note.fill(draft)
+
+    def switch_project(route):
+        response = route.fetch()
+        status = response.json()
+        status['project_key'] = 'synthetic-second-project'
+        route.fulfill(response=response, json=status)
+
+    page.route('**/api/albums/status', switch_project, times=1)
+    page.reload()
+    expect(page.get_by_role('link', name='下载旧版草稿')).to_be_visible()
+    expect(note).to_be_hidden()
+    card.locator('.photo-note > summary').click()
+    saved = saved_album_row(page, library, row_id)['note']
+    expect(note).to_have_value(saved)
+    note.fill('工作区 B 的合成草稿')
+    with page.expect_response(posted('albums/choose')) as rejected:
+        card.locator('[data-save-note]').click()
+    assert rejected.value.status == 409
+    assert rejected.value.json()['code'] == 'project_changed'
+    assert rejected.value.request.post_data_json['project_key'] == 'synthetic-second-project'
+    assert saved_album_row(page, library, row_id)['note'] == saved
+    page.reload()
+    expect(note).to_have_value(draft)
+    assert page.evaluate("sessionStorage.getItem('album-workspace')") == legacy
+    card.locator('[data-discard-note]').click()
+    expect(note).to_have_value(saved_album_row(page, library, row_id)['note'])
+
+
+def verify_stale_selection(page, card, albums, library, row_id):
+    def with_synthetic_model(route):
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), 'model_ready': True})
+
+    page.route('**/api/albums/status', with_synthetic_model, times=1)
+    page.reload()
+    page.locator('#picker summary').click()
+    scan = page.locator('#scan')
+    refresh = page.locator('#refresh')
+    expect(scan).to_be_enabled()
+    expect(refresh).to_be_enabled()
+    pick = card.locator('input[data-pick="full"]')
+    page.route('**/api/albums/choose', fail_album_request, times=1)
+    pick.check()
+    retry = card.locator('[data-retry-pick]')
+    expect(retry).to_be_visible()
+    expect(scan).to_be_disabled()
+    expect(refresh).to_be_disabled()
+    initial = saved_album_row(page, library, row_id)
+    path = albums.roots[0] / initial['relative']
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    with albums.connect() as conn:
+        conn.execute('UPDATE photos SET modified=? WHERE id=?', (path.stat().st_mtime_ns, row_id))
+    with page.expect_response(posted('albums/choose')) as response:
+        press_retry(page, retry)
+    assert response.value.request.post_data_json['media_version'] == initial['media_version']
+    assert response.value.status == 400
+    expect(card.locator('.photo-pick-status')).to_contain_text('原图已更新')
+    expect(retry).to_be_hidden()
+    expect(pick).not_to_be_checked()
+    expect(scan).to_be_enabled()
+    expect(refresh).to_be_enabled()
+    assert not saved_album_row(page, library, row_id)['full_pick']
+
+
 def verify_visibility(page, card, second, library, row_id):
     with saved_post(page, 'albums/choose'):
         card.locator('[data-photo-visibility]').click()
@@ -376,11 +595,39 @@ def verify_visibility(page, card, second, library, row_id):
     assert second.evaluate('node => node === window.__fixtureAlbumRows[1]')
     undo = page.locator('#undo-visibility')
     expect(undo).to_be_visible()
-    with saved_post(page, 'albums/choose'):
-        undo.click()
+    held = []
+    page.route('**/api/albums/choose', lambda route: held.append(route), times=1)
+    press_retry(page, undo)
+    wait_routings(page, held)
+    expect(undo).to_be_focused()
+    expect(undo).to_be_disabled()
+    route = held.pop()
+    request = route.request.post_data_json
+    assert route.fetch().ok
+    route.abort()
+    expect(undo).to_have_text('重试撤销')
+    expect(undo).to_be_focused()
+    with page.expect_response(posted('albums/choose')) as retried:
+        press_retry(page, undo)
+    assert retried.value.request.post_data_json == request
+    assert retried.value.json()['replayed']
     expect(card).to_be_visible()
+    expect(page.locator('#available-label')).to_be_focused()
     assert saved_album_row(page, library, row_id)['visibility'] == 'auto'
     assert second.evaluate('node => node === window.__fixtureAlbumRows[1]')
+
+    with saved_post(page, 'albums/choose'):
+        card.locator('[data-photo-visibility]').click()
+    choose = urljoin(page.url, '/api/albums/choose')
+    assert page.request.post(choose, headers={'X-Review-Project': api(page, '/api/albums/status')['project_key']}, data={'id': row_id, 'visibility': 'show'}).ok
+    with page.expect_response(posted('albums/choose')) as rejected:
+        press_retry(page, undo)
+    assert rejected.value.status == 400
+    expect(undo).to_be_hidden()
+    expect(page.locator('#message')).to_contain_text('其他页面更新')
+    expect(card).to_be_visible()
+    assert saved_album_row(page, library, row_id)['visibility'] == 'show'
+    assert page.request.post(choose, headers={'X-Review-Project': api(page, '/api/albums/status')['project_key']}, data={'id': row_id, 'visibility': 'auto'}).ok
 
     page.locator('#excluded-label').click()
     folded = page.locator('#hidden-photos .album-photo')
@@ -500,7 +747,16 @@ def verify_albums(page, url, albums, library):
     second = page.locator(f'#photos .album-photo[data-photo-id="{next_id}"]')
     retry = card.locator('[data-preview-retry="crop"]')
     expect(retry).to_be_visible()
-    retry.click()
+    held = []
+    page.route(f'**/album-media/{row_id}/crop*', lambda route: held.append(route), times=1)
+    press_retry(page, retry)
+    wait_routings(page, held)
+    expect(retry).to_be_focused()
+    expect(retry).to_be_disabled()
+    held.pop().abort()
+    expect(retry).to_be_enabled()
+    expect(retry).to_be_focused()
+    press_retry(page, retry)
     image = card.locator('[data-preview="crop"] img')
     expect(image).to_be_visible()
     page.wait_for_function('''id => {
@@ -508,7 +764,12 @@ def verify_albums(page, url, albums, library):
         return image?.complete && image.naturalWidth;
     }''', arg=row_id)
     expect(retry).to_be_hidden()
+    expect(card.locator('[data-preview="crop"]')).to_be_focused()
     expect(page.locator('#export')).to_be_disabled()
+    far_preview = cards.last.locator('[data-preview="full"]')
+    expect(far_preview.locator('img')).to_have_count(0)
+    far_preview.scroll_into_view_if_needed()
+    expect(far_preview.locator('img:not([data-pending])')).to_be_visible()
 
     def fail_page(route):
         route.fulfill(status=503, json={'error': 'synthetic album page failure'})
@@ -535,6 +796,11 @@ def verify_albums(page, url, albums, library):
     no_auto_card = page.locator(f'#photos .album-photo[data-photo-id="{no_auto["id"]}"]')
     verify_crop_recovery(page, no_auto_card, library, no_auto['id'])
     verify_conflicted_crop_recovery(page, second, albums, library, next_id)
+    verify_crop_drag_continuity(page, second)
+    verify_note_recovery(page, second, library, next_id)
+    verify_legacy_draft_download(page, second, library, next_id)
+    verify_project_draft(page, second, library, next_id)
+    verify_stale_selection(page, second, albums, library, next_id)
 
     page.reload()
     expect(card.locator('input[data-pick="crop"]')).to_be_checked()

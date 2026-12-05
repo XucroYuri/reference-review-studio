@@ -33,10 +33,12 @@ class ServerTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.base = f'http://127.0.0.1:{self.server.server_port}'
 
-    def call(self, path, method='GET', body=None, headers=None):
+    def call(self, path, method='GET', body=None, headers=None, *, scoped=True):
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(self.base + path, data=data, method=method)
         request.add_header('Content-Type', 'application/json')
+        if method == 'POST' and scoped:
+            request.add_header('X-Review-Project', self.studio.project_key)
         for key, value in (headers or {}).items():
             request.add_header(key, value)
         try:
@@ -59,6 +61,84 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(headers.get('Content-Type'), 'image/jpeg')
             self.assertTrue(body.startswith(b'\xff\xd8'))
         self.assertEqual(self.call('/') [0], 200)
+
+    def test_identified_media_never_returns_a_replacement(self):
+        from hashlib import sha256
+        from os import utime
+        output = self.root / 'output.png'
+        original = output.read_bytes()
+        self.studio.items['sample']['image_sha256'] = sha256(original).hexdigest()
+        for replacement in (b'new', original[:-1] + bytes([original[-1] ^ 1]), original * 2):
+            with self.subTest(length=len(replacement)):
+                snapshot = output.stat()
+                for path in ('/media/sample/output', '/thumb/sample/output'):
+                    self.assertEqual(self.call(path)[0], 200)
+                output.write_bytes(replacement)
+                utime(output, ns=(snapshot.st_atime_ns, snapshot.st_mtime_ns))
+                for path in ('/media/sample/output', '/thumb/sample/output'):
+                    status, _, raw = self.call(path)
+                    self.assertEqual(status, 409)
+                    self.assertIn('样片文件已更换', json.loads(raw)['error'])
+                self.assertEqual(self.call('/media/sample/0')[0], 200)
+                output.write_bytes(original)
+
+    def test_batch_projection_hides_old_blind_judgments_and_unneeded_fields(self):
+        self.studio.items['sample']['prompt'] = 'synthetic prompt'
+        self.studio.feedback(dict(item='sample', dimension='pose', score=4))
+        self.studio.recheck_rate = 1
+        snapshots = []
+        for level in range(1, 6):
+            self.studio.preference(dict(item='sample', level=level))
+            status, _, raw = self.call('/api/project?view=batches')
+            self.assertEqual(status, 200)
+            snapshots.append(json.loads(raw))
+        self.assertTrue(all(snapshot == snapshots[0] for snapshot in snapshots))
+        self.assertEqual(snapshots[0]['items'], [{'id': 'sample', 'title': 'Test', 'batch': 'pilot',
+                                                  'role': 'demo', 'recheck': True}])
+        self.assertEqual(snapshots[0]['ratings'], {})
+        self.assertNotIn('auto', snapshots[0])
+        submitted = self.studio.preference(dict(item='sample', level=3, recheck=True))
+        exposed = json.loads(self.call('/api/project?view=batches')[2])
+        self.assertEqual(exposed['ratings']['sample']['preference'], dict(score=3, state='rated'))
+        self.assertFalse(exposed['items'][0]['recheck'])
+        self.studio.undo(dict(item='sample', undo_id=submitted['undo_id']))
+        self.assertEqual(json.loads(self.call('/api/project?view=batches')[2]), snapshots[0])
+
+    def test_all_writes_reject_unbound_or_cross_project_intent_before_side_effects(self):
+        from hashlib import sha256
+        from albums import Albums
+        other = self.root.parent / 'second'
+        other.mkdir()
+        (other / 'project.json').write_bytes((self.root / 'project.json').read_bytes())
+        gallery = self.root.parent / 'shared-gallery'
+        gallery.mkdir()
+        library = sha256(str(gallery).encode()).hexdigest()[:24]
+        previous_key = json.loads(self.call('/api/project')[2])['project_key']
+        replacement = Studio(other)
+        albums = Albums(other, [gallery])
+        with albums.connect() as conn:
+            conn.execute('INSERT INTO libraries(id,path,name) VALUES(?,?,?)', (library, str(gallery), 'shared'))
+        self.server.RequestHandlerClass = handler(replacement, albums)
+        key = json.loads(self.call('/api/albums/status')[2])['project_key']
+        self.assertNotEqual(key, previous_key)
+        actions = {'rating': dict(item='sample', dimension='pose', score=3), 'undo': dict(item='sample', dimension='pose'),
+                   'aesthetic': dict(item='sample', reason='其他'), 'preference': dict(item='sample', level=1),
+                   'autofill': dict(item='sample'), 'albums/choose': dict(id=1, full_pick=True),
+                   'albums/export': dict(library=library), 'albums/scan': dict(path=str(gallery))}
+        for endpoint, data in actions.items():
+            for header, field in [(None, None), (None, previous_key), (previous_key, None),
+                                  (key, previous_key), (previous_key, key)]:
+                with self.subTest(endpoint=endpoint, header=header, field=field):
+                    body = dict(data, project_key=field) if field else data
+                    headers = {'X-Review-Project': header} if header else {}
+                    code, _, raw = self.call('/api/' + endpoint, 'POST', body, headers, scoped=False)
+                    self.assertEqual((code, json.loads(raw)['code']), (409, 'project_changed'))
+        self.assertEqual(replacement.ratings(), {})
+        self.assertFalse(albums.overview()['jobs'])
+        code, _, _ = self.call('/api/rating', 'POST', dict(actions['rating'], project_key=key), scoped=False)
+        self.assertEqual(code, 200)
+        self.assertEqual(replacement.ratings()['sample']['pose']['score'], 3)
+        self.assertEqual(self.studio.ratings(), {})
 
     def test_toolbar_icon_sprite_contains_renderable_symbols(self):
         import xml.etree.ElementTree as ET

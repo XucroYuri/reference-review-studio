@@ -24,19 +24,20 @@
   --radius: 14px;
   --radius-lg: 20px;
   --font: system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --duration-press: 90ms;
-  --duration-feedback: 140ms;
-  --duration-surface: 240ms;
-  --duration-media: 160ms;
-  --ease-standard: cubic-bezier(.22, 1, .36, 1);
-  --ease-exit: cubic-bezier(.4, 0, .7, .2);
-  --ease-spring: cubic-bezier(.2, .85, .35, 1.06);
+  --duration-press: 80ms;
+  --duration-feedback: 120ms;
+  --duration-exit: 140ms;
+  --duration-surface: 220ms;
+  --duration-media: 150ms;
+  --ease-standard: cubic-bezier(.2, .75, .25, 1);
+  --ease-exit: cubic-bezier(.35, 0, .65, 1);
+  --ease-spring: cubic-bezier(.2, .8, .3, 1);
+  --press-scale: .975;
 }
 
 @supports (transition-timing-function: linear(0, 1)) {
   :root {
-    /* Critically damped near the end, with one small overshoot. */
-    --ease-spring: linear(0, .12 12%, .49 28%, .83 44%, .98 58%, 1.018 72%, 1.01 84%, 1);
+    --ease-spring: linear(0, .22 12%, .59 29%, .87 46%, .975 64%, 1.008 80%, 1);
   }
 }
 
@@ -75,7 +76,7 @@ button { cursor: pointer; }
 a { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 :where(input, select, textarea):focus-visible { outline-offset: 1px; }
-:where(button, a, input, select, textarea) { -webkit-tap-highlight-color: transparent; }
+:where(button, a, input, select, textarea, summary) { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 
 .button, .icon {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -83,7 +84,8 @@ a { color: var(--accent); }
   border-radius: 10px; background: var(--surface); color: var(--ink);
   font-size: 13px; font-weight: 550; line-height: 1.25; text-decoration: none;
   transition: background-color var(--duration-feedback) var(--ease-standard),
-    color var(--duration-feedback), border-color var(--duration-feedback), scale var(--duration-press) var(--ease-standard);
+    color var(--duration-feedback) var(--ease-standard), border-color var(--duration-feedback) var(--ease-standard),
+    scale var(--duration-press) var(--ease-standard);
 }
 .icon { width: 40px; padding: 0; border-color: transparent; background: transparent; color: var(--muted); }
 .icon svg, .button svg, .nav-icon {
@@ -98,7 +100,7 @@ a { color: var(--accent); }
   :where(.button:not(.primary), .icon):hover:not(:disabled, [aria-disabled='true']) { background: var(--accent-soft); color: var(--accent); }
   .button.primary:hover:not(:disabled, [aria-disabled='true']) { background: color-mix(in srgb, var(--accent) 87%, var(--ink)); }
 }
-:where(.button, .icon):active:not(:disabled, [aria-disabled='true']) { scale: .965; }
+:where(.button, .icon):active:not(:disabled, [aria-disabled='true']) { scale: var(--press-scale); }
 
 .field { min-width: 0; display: grid; gap: 5px; color: var(--muted); font-size: 13px; }
 .field :is(input:not([type='checkbox'], [type='range']), select, textarea) {
@@ -117,8 +119,10 @@ kbd {
 .workspaces a {
   padding: 9px 10px; border-radius: 8px; font-size: 13px; line-height: 1.3; font-weight: 600;
   color: var(--muted); text-decoration: none; white-space: nowrap;
-  transition: background-color var(--duration-feedback), color var(--duration-feedback);
+  transition: background-color var(--duration-feedback) var(--ease-standard), color var(--duration-feedback) var(--ease-standard),
+    scale var(--duration-press) var(--ease-standard);
 }
+.workspaces a:active { scale: var(--press-scale); }
 .workspaces a[aria-current='page'] { color: var(--ink); background: var(--stage); }
 @media (hover: hover) { .workspaces a:hover { background: var(--accent-soft); color: var(--accent); } }
 @media (pointer: coarse) { .workspaces a { min-height: 44px; display: inline-flex; align-items: center; } }
@@ -130,14 +134,19 @@ kbd {
   --rest-scale: 1;
   visibility: hidden; opacity: 0; translate: var(--offset-x) var(--offset-y); scale: var(--rest-scale);
   pointer-events: none;
-  transition: opacity var(--duration-feedback) var(--ease-exit),
-    translate var(--duration-feedback) var(--ease-exit), scale var(--duration-feedback) var(--ease-exit),
-    visibility 0s linear var(--duration-feedback);
+  transition: opacity var(--duration-exit) var(--ease-exit),
+    translate var(--duration-exit) var(--ease-exit), scale var(--duration-exit) var(--ease-exit),
+    visibility 0s linear var(--duration-exit);
 }
 [data-surface].open {
   visibility: visible; opacity: 1; translate: none; scale: 1; pointer-events: auto;
   transition: opacity var(--duration-feedback) var(--ease-standard),
     translate var(--duration-surface) var(--ease-spring), scale var(--duration-surface) var(--ease-spring), visibility 0s;
+}
+
+@supports selector(details::details-content) {
+  details[open]::details-content { opacity: 1; transition: opacity var(--duration-feedback) var(--ease-standard); }
+  @starting-style { details[open]::details-content { opacity: 0; } }
 }
 
 @media (pointer: coarse), (max-width: 700px) {
@@ -146,6 +155,7 @@ kbd {
   .field :is(input, select, textarea) { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  :root { --press-scale: 1; }
   *, *::before, *::after {
     animation-duration: 0s !important; animation-delay: 0s !important;
     transition-duration: 0s !important; transition-delay: 0s !important; scroll-behavior: auto !important;

@@ -21,11 +21,14 @@
     </nav>
     <span class="project-title" id="project-title"></span>
     <div class="top-actions">
-      <button class="icon" id="open-queue" aria-label="样片队列" aria-keyshortcuts="Q" title="样片队列 · Q" disabled>
-        <svg aria-hidden="true"><use href="/icons.svg#layout-list"/></svg>
+      <button class="button quiet" id="open-palette" aria-label="搜索样片或命令" aria-keyshortcuts="Control+K Meta+K" aria-haspopup="dialog" aria-controls="palette" title="搜索样片或命令 · Ctrl / ⌘ K" disabled>
+        <svg aria-hidden="true"><use href="/icons.svg#search"/></svg><span>搜索</span>
       </button>
-      <button class="icon" id="open-filters" aria-label="筛选与设置" aria-keyshortcuts="," title="筛选与设置" disabled>
-        <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal"/></svg>
+      <button class="button quiet" id="open-queue" aria-label="样片队列" aria-keyshortcuts="Q" aria-haspopup="dialog" aria-controls="queue" title="样片队列 · Q" disabled>
+        <svg aria-hidden="true"><use href="/icons.svg#layout-list"/></svg><span>队列</span>
+      </button>
+      <button class="button quiet" id="open-filters" aria-label="筛选与设置" aria-keyshortcuts="," aria-haspopup="dialog" aria-controls="filters" title="筛选与设置" disabled>
+        <svg aria-hidden="true"><use href="/icons.svg#sliders-horizontal"/></svg><span>筛选与设置</span>
       </button>
     </div>
   </header>
@@ -38,12 +41,12 @@
     </div>
     <div class="stage-inner">
       <figure class="frame generated" id="frame-main">
-        <div class="frame-slot" id="slot-main" aria-hidden="true"></div>
+        <div class="frame-slot" id="slot-main"></div>
         <button class="frame-zoom" id="zoom-output" aria-label="放大样片" disabled><svg class="nav-icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
         <figcaption>样片</figcaption>
       </figure>
       <figure class="frame reference" id="frame-ref">
-        <div class="frame-slot" id="slot-ref" aria-hidden="true"></div>
+        <div class="frame-slot" id="slot-ref"></div>
         <button class="frame-zoom" id="zoom-reference" aria-label="放大参考图" disabled><svg class="nav-icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
         <figcaption id="ref-caption">参考图</figcaption>
         <div class="ref-controls" id="ref-controls" role="group" aria-label="切换参考图" hidden>
@@ -57,22 +60,22 @@
       <span class="counter" id="counter" role="status" aria-atomic="true" aria-label="样片位置"><span id="counter-now">0</span><span aria-hidden="true">/</span><span id="counter-total">0</span></span>
       <button class="button quiet" id="next-sample" aria-label="下一张样片" aria-keyshortcuts="ArrowRight" title="下一张 · →" disabled><svg aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
       <div class="sample-actions">
-        <button class="button quiet" id="compare" aria-pressed="false" hidden>看参考图</button>
+        <button class="button quiet" id="compare" aria-controls="frame-main frame-ref" hidden>看参考图</button>
         <button class="button quiet" id="open-inspector" aria-label="维度评分" aria-keyshortcuts="D" title="维度评分 · D" disabled><svg aria-hidden="true"><use href="/icons.svg#scan-eye"/></svg><span>维度</span></button>
         <button class="button quiet" id="open-info" aria-label="样片详情" aria-keyshortcuts="I" title="样片详情 · I" disabled><svg aria-hidden="true"><use href="/icons.svg#info"/></svg><span>详情</span></button>
       </div>
     </div>
-    <div class="stage-message" id="empty">
+    <div class="stage-message open" id="empty" data-surface>
       <p id="empty-text" role="status">正在打开项目…</p>
       <button class="button" id="empty-action" hidden>重试</button>
     </div>
-    <div class="stage-message stage-error" id="stage-error" hidden>
+    <div class="stage-message stage-error" id="stage-error" data-surface inert>
       <p id="stage-error-text" role="status"></p>
-      <button class="button" id="stage-retry">重新加载</button><button class="button quiet" id="stage-skip">下一张</button>
+      <button class="button" id="stage-retry">重试加载</button><button class="button quiet" id="stage-skip">下一张</button>
     </div>
   </section>
 
-  <footer class="dock" id="dock">
+  <footer class="dock" id="dock" hidden>
     <div class="aesthetic-bar" id="aesthetic-bar" role="group" aria-label="补充不喜欢的原因" data-surface inert>
       <span class="aesthetic-title">补充不喜欢的原因</span>
       <button class="reason" data-reason="显老"><b>1</b> 显老</button>
@@ -80,19 +83,24 @@
       <button class="reason" data-reason="皱纹/肤质"><b>3</b> 皱纹/肤质</button>
       <button class="reason" data-reason="妆造/风格"><b>4</b> 妆造/风格</button>
       <button class="reason" data-reason="其他"><b>5</b> 其他</button>
-      <button class="reason reason-plain" data-reason="">无原因</button>
+      <button class="reason reason-plain" data-reason="">清除原因</button>
       <button class="reason reason-cancel" id="aesthetic-cancel">关闭</button>
     </div>
-    <div class="departure-warning" id="departure-warning" data-surface inert>
-      <p id="departure-message" role="status"></p>
+    <div class="departure-warning" id="departure-warning" data-surface role="dialog" aria-label="有评审尚未保存" aria-describedby="departure-message" aria-modal="true" inert>
+      <p id="departure-message"></p>
       <div><button class="button" id="cancel-departure">留在评审</button><button class="button quiet" id="proceed-departure"></button></div>
     </div>
     <div class="feedback">
-      <div class="notice" id="status" role="status"></div>
-      <div class="toast" id="toast" data-surface inert>
-        <span id="toast-text" role="status"></span>
-        <button class="button quiet" id="toast-reason" hidden>补充原因</button>
-        <button class="button quiet" id="toast-action" hidden></button>
+      <div class="feedback-content">
+        <div class="feedback-copy">
+          <div class="notice" id="status" role="status"></div>
+          <div id="toast-text" role="status" data-surface inert></div>
+        </div>
+        <div class="toast" id="toast" data-surface inert>
+          <button class="button quiet" id="toast-reason" hidden>补充原因</button>
+          <button class="button quiet" id="toast-action" hidden></button>
+          <a class="button quiet" id="reopen-project" href="/" hidden>打开当前项目</a>
+        </div>
       </div>
       <button class="icon" id="undo-last" aria-label="撤销上一步" aria-keyshortcuts="U Control+Z Meta+Z" title="撤销 · U" disabled><svg aria-hidden="true"><use href="/icons.svg#rotate-ccw"/></svg></button>
     </div>
@@ -146,7 +154,7 @@
       <button class="icon" id="close-filters" aria-label="关闭设置（Esc）"><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
     </header>
     <div class="settings">
-      <label class="field"><span>搜索</span><input id="search" type="search" placeholder="标题、编号或提示词"></label>
+      <label class="field"><span>搜索</span><input id="search" name="search" type="search" autocomplete="off" placeholder="标题、编号或提示词…"></label>
       <div class="row" id="scope-settings">
         <label class="field" id="batch-field"><span>批次</span><select id="batch"></select></label>
         <label class="field" id="role-field"><span>角色</span><select id="role"></select></label>
@@ -159,20 +167,22 @@
         <option value="4">4 · 不够像 / 不喜欢</option>
         <option value="5">5 · 完全不像 / 很不喜欢</option>
         <option value="unmarked">未标偏好</option>
+        <option value="recheck" id="recheck-option" hidden>待复核</option>
       </select></label>
       <button class="button quiet" id="clear-filters" hidden>清除筛选</button>
       <details class="review-settings"><summary>评审偏好</summary>
-      <label class="field"><span>评审人（可选）</span><input id="reviewer" maxlength="40" autocomplete="off"></label>
+      <label class="field"><span>评审人（可选）</span><input id="reviewer" name="reviewer" maxlength="40" autocomplete="off"></label>
       <div class="switches">
         <label class="switch"><span>判断后自动下一张</span><input type="checkbox" id="auto-advance" checked></label>
         <label class="switch"><span>认可样片时用 AI 补齐待评维度</span><input type="checkbox" id="auto-fill" checked></label>
       </div>
       </details>
       <label class="field"><span>外观</span>
-        <select id="review-theme"><option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
+        <select id="review-theme" data-theme-setting><option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
       </label>
       <div class="links">
-        <a class="button" id="export-feedback" href="/api/export"><svg aria-hidden="true"><use href="/icons.svg#download"/></svg>导出复核记录</a>
+        <a class="button" id="export-feedback" href="/api/export" aria-describedby="export-scope"><svg aria-hidden="true"><use href="/icons.svg#download"/></svg>导出复核记录</a>
+        <p class="quiet" id="export-scope">导出整个项目已保存的复核记录，包含评审人、原因和修改历史，不受筛选影响。</p>
       </div>
 
     </div>

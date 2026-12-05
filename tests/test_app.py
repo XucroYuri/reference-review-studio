@@ -412,6 +412,83 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.studio.undo(undo)['rows']['pose']['score'], 5)
         self.assertEqual(len(self.studio.export()['changes']), 3)
 
+    def test_same_item_id_in_another_project_rejects_stale_window_commands(self):
+        other = self.root.parent / 'other'
+        other.mkdir()
+        (other / 'project.json').write_bytes((self.root / 'project.json').read_bytes())
+        replacement = Studio(other)
+        for action, fields in [('preference', {'level': 2}), ('feedback', {'dimension': 'pose', 'score': 4}),
+                               ('undo', {'undo_id': 'previous'}), ('autofill', {}), ('aesthetic', {'reason': '显老'})]:
+            with self.subTest(action=action), self.assertRaises(app.ReviewConflict):
+                getattr(replacement, action)(dict(item='sample', project_key=self.studio.project_key, **fields))
+        self.assertEqual(replacement.ratings(), {})
+        self.assertEqual(replacement.export()['changes'], [])
+        self.assertEqual(self.studio.preference(dict(item='sample', level=1, project_key=self.studio.project_key))['level'], 1)
+
+    def test_reason_edit_preserves_independent_judgments_and_undo(self):
+        for decision in (None, 0, 1):
+            for reason in app.AESTHETIC_REASONS[:-1]:
+                with self.subTest(decision=decision, reason=reason):
+                    initial = self.studio.preference(dict(item='sample', level=2))
+                    self.studio.feedback(dict(item='sample', dimension='likeness', score=decision))
+                    before = self.studio.ratings()
+                    command = dict(item='sample', level=2, reason=reason, reason_for='', reason_revision=initial['reason_revision'],
+                                   request_id=f'reason:{decision}:{reason}')
+                    saved = self.studio.preference(command)
+                    self.assertEqual(self.studio.preference(command)['undo_id'], saved['undo_id'])
+                    self.assertEqual(set(saved['written']), {'preference', 'aesthetic'})
+                    self.assertEqual(saved['likeness'], before['sample']['likeness'])
+                    self.studio.undo(dict(item='sample', undo_id=saved['undo_id']))
+                    self.assertEqual(self.studio.ratings(), before)
+
+    def test_reason_edits_leave_independently_edited_aesthetic_rows_intact(self):
+        for score in (None, 0, 1):
+            with self.subTest(score=score):
+                saved = self.studio.preference(dict(item='sample', level=2))
+                self.studio.feedback(dict(item='sample', dimension='aesthetic', score=score, note='独立记录'))
+                command = dict(item='sample', level=2, reason='其他', reason_for='', reason_revision=saved['reason_revision'])
+                with self.assertRaises(app.ReasonConflict) as conflict:
+                    self.studio.preference(command)
+                latest = conflict.exception.result
+                result = self.studio.preference(dict(command, reason_revision=latest['reason_revision']))
+                self.assertEqual(result['written'], ['preference'])
+                self.assertEqual(result['aesthetic'], latest['rows']['aesthetic'])
+
+    def test_stale_reason_never_changes_another_review(self):
+        for level in (None, 1, 2, 3, 4, 5):
+            with self.subTest(level=level):
+                initial = self.studio.preference(dict(item='sample', level=2))
+                self.studio.preference(dict(item='sample', level=level, reason=''))
+                before = self.studio.export()
+                with self.assertRaises(app.ReasonConflict):
+                    self.studio.preference(dict(item='sample', level=2, reason='显老', reason_for='',
+                                                reason_revision=initial['reason_revision']))
+                self.assertEqual(self.studio.export(), before)
+
+    def test_evidence_observes_replacement_rewrite_deletion_and_invalid_data(self):
+        import os
+        path = self.root / 'auto.json'
+        initial = path.stat()
+        for score, method in enumerate(('rewrite', 'replace', 'rewrite', 'replace', 'rewrite', 'replace')):
+            with self.subTest(method=method, score=score):
+                changed = json.dumps({'sample': {'pose': {**self.auto, 'score': score}}})
+                if method == 'replace':
+                    next_file = path.with_suffix('.next')
+                    next_file.write_text(changed, encoding='utf-8')
+                    os.utime(next_file, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+                    next_file.replace(path)
+                else:
+                    path.write_text(changed, encoding='utf-8')
+                self.assertEqual(self.studio.item_evidence('sample')['pose']['score'], score)
+                self.assertEqual(self.studio.item_evidence('sample')['pose']['score'], score)
+        path.write_text('{', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            self.studio.item_evidence('sample')
+        path.unlink()
+        self.assertEqual(self.studio.automatic(), {})
+        path.write_text(json.dumps({'sample': {'pose': self.auto}, 'removed': {'face': self.auto}}))
+        self.assertEqual(self.studio.export()['automatic'], {'sample': {'pose': self.auto}})
+
     def test_aesthetic_action_sets_identity_and_reason_atomically(self):
         result = self.studio.aesthetic(dict(item='sample', reason='显老', reviewer='小林'))
         self.assertTrue(result['likeness_written'])

@@ -18,9 +18,23 @@ export default {
     viewport: { name: '视口宽度', control: { type: 'radio', labels: { desktop: '随窗口', phone: '390 像素' } }, options: ['desktop', 'phone'] },
   },
   render: ({ state, theme, viewport }) => {
+    const origin = 'http://127.0.0.1:8769';
+    const current = document.querySelector('#storybook-root > iframe');
+    if (current?.dataset.story === state) {
+      current.dataset.theme = theme;
+      current.dataset.viewport = viewport;
+      current.contentWindow.postMessage({ theme, viewport }, origin);
+      return current;
+    }
     const frame = document.createElement('iframe');
-    const url = new URL('http://127.0.0.1:8769/design/');
+    frame.dataset.story = state;
+    frame.dataset.theme = theme;
+    frame.dataset.viewport = viewport;
+    const url = new URL('/design/', origin);
     url.search = new URLSearchParams({ story: state, theme, viewport, embed: '1' });
+    frame.addEventListener('load', () => {
+      frame.contentWindow.postMessage({ theme: frame.dataset.theme, viewport: frame.dataset.viewport }, origin);
+    });
     frame.src = url.href;
     frame.title = choices[state];
     frame.style.cssText = 'display:block; width:100%; height:100dvh; border:0';

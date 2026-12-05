@@ -32,3 +32,5 @@ body[data-embed] :is(.preview-bar, .preview-controls) { display: none; }
 body[data-embed] .preview-viewport { padding: 0; }
 body[data-embed] #viewer { width: 100%; height: 100dvh; border: 0; border-radius: 0; }
 body[data-embed] #viewer[data-width='phone'] { width: min(390px, 100%); }
+
+.preview-reset { flex-basis: 100%; }

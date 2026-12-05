@@ -1,37 +1,31 @@
 # Batch workspace
 
-The Python server serves the optional workspace at `/batches` using the checked-in files in `web/batches/`. It reads the active project from `/api/project` and requests previews from `/thumb/<id>/output`. Shared controls, theme, motion tokens and icons come from the desk's `/ui.css`, `/ui.js` and `/icons.svg`.
+The Python server serves the batch workspace at `/batches` using the checked-in files in `web/batches/`. It reads a compact project view from `/api/project?view=batches` and requests previews from `/thumb/<id>/output`. Controls, theme, motion tokens and icons use the desk's `/ui.css`, `/ui.js` and `/icons.svg`.
 
 ## Rebuild
 
-Run the following from `batch-ui/` with Node 22 or newer and npm.
+Run from `batch-ui/` with Node 22 or newer and npm.
 
 ```sh
 npm ci
 npm run build
 ```
 
-The build type-checks the TSX source, bundles the application with esbuild, generates the used Tailwind utilities and writes `assets/workspace.js`, `assets/workspace.css` and `THIRD-PARTY.txt` next to `web/batches/index.html`. Sonner's published stylesheet is included at build time to respect the server's content security policy.
+The build type-checks the source and writes the JavaScript modules, stylesheet and third-party notices to `web/batches/`. The report loads the Recharts module when its chart tab opens. [Bundled third-party notices](../web/batches/THIRD-PARTY.txt)
 
 ## Data and navigation
 
-Groups use the manifest's `batch` field across roles. Missing and empty batch names share the `''` key. A batch name is the group identity for sorting: use stable, distinct names across imports. Renaming one makes it a new group, and reusing a name reuses that group's saved position. The list starts in first-appearance order. Explicit moves save the ordered names to `review-batch-order:<project_key>` in local storage. Unlisted names follow in original order. Restoring import order removes the key, allowing the desk to reproduce the original item sequence. Undo keeps its previous and resulting orders in session storage, validates the current saved order and survives a reload in the same tab.
+Groups use the manifest's `batch` field across roles. Missing and empty names share the `''` key. Batch names identify groups for sorting. The list starts in first-appearance order, and moves save the ordered names to `review-batch-order:<project_key>` in local storage. Unlisted names follow in import order. Restoring import order removes the key and lets the desk reproduce the original item sequence. The last successful sort can be undone in the same tab, including after reload. A sort from another tab invalidates earlier undo and a drag in progress.
 
-The report follows the same preference-first rule as the review desk, then falls back to legacy likeness decisions when no five-level preference exists. Levels 1–2 indicate “像”, 3 indicates “已标待定” and 4–5 indicate “不像”. The data table exposes the counts and percentages. Selecting a batch leaves the desk cursor intact. Each preview links to its own `/?item=<id>`, and the return link restores the entry sample.
+The report uses the desk's preference calculation. Levels 1–2 count as “像”, 3 as “已标待定” and 4–5 as “不像”. Samples in a blind review count under “待复核” until the new vote is saved. The data table opens automatically when all samples share a judgment category, and an explicit tab choice carries across batches.
 
-The Embla gallery mounts up to 12 cards from the selected batch and paginates the rest. On touch screens the strip supports horizontal swipes. Sorting supports a pointer handle, a keyboard handle and move buttons. The batch finder becomes available at eight groups.
+The workspace opens the entry sample or desk cursor when available. Otherwise it prefers a batch with a pending recheck, then a batch with an unjudged sample. The Embla gallery keeps at most 12 previews per page and remembers each visited position for this session. Preview links open individual samples. The desk return link restores the original sample and same-tab filters. Returning to the workspace refreshes judgments and keeps the current preview position. If a refresh fails, the workspace keeps the previous data visible and offers a retry.
 
-## Component sources
-
-The Button adapts the registry's `asChild` Radix Slot and CVA variants to the shared control tokens. Radix primitives supply the tabs, tooltip and finder dialog. [shadcn/ui Button registry](https://ui.shadcn.com/r/styles/new-york-v4/button.json)
-
-The drag indicator adapts Magic UI's masked border and Motion offset path to a single pass on pickup. Reduced motion uses a static outline. [Magic UI Border Beam registry source](https://github.com/magicuidesign/magicui/blob/main/apps/www/registry/magicui/border-beam.tsx)
-
-The rebuild collects distributed dependency licenses and notices from the bundles' inputs. `licenses/` includes the registry component licenses and upstream license texts omitted by some npm distributions. [Bundled third-party notices](../web/batches/THIRD-PARTY.txt)
+Sorting supports touch and pointer drag, keyboard drag and move buttons. Press Escape or Tab to cancel a keyboard drag. With focus in the order pane, use Ctrl+Z or Command+Z to undo. The finder becomes available at eight groups. Radix UI supplies the tabs and finder dialog, and the Button uses the shared styles and the registry's `asChild` composition. [shadcn/ui Button registry](https://ui.shadcn.com/r/styles/new-york-v4/button.json)
 
 ## Verify
 
-With Playwright, a Chromium executable and Pillow available, run `python check_browser.py`. It starts a disposable Python server, exercises the desk entry, both drag sensors, local order and undo, the report, finder, touch swipe and sample deep links. Pass `--axe /path/to/axe.min.js` for WCAG A/AA checks and `--screenshots /path/to/output` for desktop and phone captures. The script prints selection-to-next-frame timings on a 613-sample fixture. From a development machine using the repository's browser test environment, run this command from `batch-ui/`.
+The browser checks start a disposable server and exercise the desk round trip, sorting and undo invariants, chart and table switching, blind-review privacy, touch swipe, runtime motion preference, and recovery from failed requests. They print selection-to-next-frame timings on a 613-sample fixture. Add `--axe /path/to/axe.min.js` for WCAG A/AA checks or `--screenshots /path/to/output` for desktop and phone captures.
 
 ```sh
 uv run --no-project --with playwright --with pillow python check_browser.py

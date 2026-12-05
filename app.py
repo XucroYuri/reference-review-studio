@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import re
 import shutil
 import sqlite3
+from stat import S_ISREG
 from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import uuid4
 
@@ -52,6 +53,22 @@ SYSTEM_NOTE = '系统默认 · AI 建议'
 
 class ReviewConflict(ValueError):
     pass
+
+
+class ReasonConflict(ReviewConflict):
+    def __init__(self, result):
+        super().__init__('偏好已在其他窗口更新，这次原因未保存。')
+        self.result = result
+
+
+def file_version(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+@lru_cache(maxsize=1)
+def read_automatic(path, _version):
+    # A replaced or rewritten evidence file invalidates the single decoded snapshot.
+    return json.loads(path.read_text(encoding='utf-8'))
 
 
 def rating(score, note, reviewer, state=None, source='human'):
@@ -196,6 +213,7 @@ class ReviewEdit:
 class Studio:
     def __init__(self, project, recheck_rate=0.0, recheck_seed='recheck-v1'):
         self.project = project.resolve()
+        self.project_key = sha256(str(self.project).encode()).hexdigest()[:20]
         self.recheck_rate = max(0.0, min(1.0, float(recheck_rate)))
         self.recheck_seed = str(recheck_seed)
         data = json.loads((self.project / 'project.json').read_text(encoding='utf-8'))
@@ -267,6 +285,14 @@ class Studio:
         path = self.project / 'auto.json'
         return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
 
+    def item_evidence(self, item):
+        path = self.project / 'auto.json'
+        try:
+            stat = path.stat()
+            return read_automatic(path, file_version(stat)).get(item) if S_ISREG(stat.st_mode) else None
+        except FileNotFoundError:
+            return {}
+
     def rating_rows(self, known=True, *, conn=None):
         if conn is None:
             with closing(self.connect()) as read:
@@ -281,6 +307,8 @@ class Studio:
         return self.rating_rows()
 
     def validate_review(self, payload):
+        if 'project_key' in payload and payload['project_key'] != self.project_key:
+            raise ReviewConflict('当前服务已切换项目。请切回原项目后重试，或刷新以打开新项目。')
         item = payload.get('item')
         if item not in self.items:
             raise ValueError('Unknown item')
@@ -318,7 +346,7 @@ class Studio:
         load_error = None
         if evidence is None:
             try:
-                loaded = self.automatic().get(item)
+                loaded = self.item_evidence(item)
                 evidence = loaded if isinstance(loaded, dict) else {}
             except (OSError, ValueError) as exc:
                 if request is None:
@@ -336,10 +364,18 @@ class Studio:
             blind = payload.get('recheck', False) and item in self.eligible_rechecks(conn, item)
             yield ReviewEdit(conn, item, reviewer, evidence, blind, request, receipt)
 
+    @staticmethod
+    def reason_revision(conn, item):
+        return conn.execute('SELECT coalesce(max(id), 0) FROM changes WHERE item=? AND dimension IN (?,?)',
+                            (item, PREFERENCE, AESTHETIC)).fetchone()[0]
+
     def current_result(self, edit, dimensions, undo_id):
         pending = self.sampled_for_recheck(edit.item) and edit.item in self.eligible_rechecks(edit.conn, edit.item)
         rows = {dim: public_rating(edit.rows.get(dim)) for dim in dimensions}
-        return dict(item=edit.item, rows=rows, undo_id=undo_id, recheck=pending)
+        result = dict(item=edit.item, rows=rows, undo_id=undo_id, recheck=pending)
+        if rows.get(PREFERENCE) and rows[PREFERENCE]['score'] == 2:
+            result['reason_revision'] = self.reason_revision(edit.conn, edit.item)
+        return result
 
     def edit_result(self, edit):
         return self.current_result(edit, edit.changed, edit.undo_id if edit.changed else None)
@@ -457,25 +493,40 @@ class Studio:
         reason = payload.get('reason', '') if level == 2 else ''
         if reason not in AESTHETIC_REASONS:
             raise ValueError('Unknown aesthetic reason')
-        with self.edit(payload, evidence={} if level is None else None, action='preference') as edit:
+        reason_only = 'reason_for' in payload
+        if reason_only and (level != 2 or not isinstance(payload['reason_for'], str)
+                            or type(payload.get('reason_revision')) is not int):
+            raise ValueError('Invalid previous aesthetic reason')
+        evidence = {} if level is None or reason_only else None
+        with self.edit(payload, evidence=evidence, action='preference') as edit:
             if edit.receipt:
                 result = self.replay_result(edit)
                 return dict(result, **{dim: result['rows'][dim] for dim in DECISIONS},
                             level=level, written=json.loads(edit.receipt['written']))
+            if reason_only:
+                prior = edit.rows.get(PREFERENCE, {})
+                if (prior.get('score') != 2 or prior.get('note') != payload['reason_for']
+                        or self.reason_revision(edit.conn, edit.item) != payload['reason_revision']):
+                    raise ReasonConflict(self.current_result(edit, DECISIONS, None))
             if level is None:
                 for dim in DECISIONS:
                     if dim in edit.rows:
                         edit.write(dim, None)
             else:
-                edit.write(PREFERENCE, rating(level, reason, edit.reviewer), recheck=edit.blind)
+                edit.write(PREFERENCE, rating(level, reason, edit.reviewer), recheck=edit.blind and not reason_only)
                 likeness_score = 1 if level <= 2 else 0 if level >= 4 else None
-                edit.likeness(likeness_score)
+                if not reason_only:
+                    edit.likeness(likeness_score)
                 aesthetic_score = 0 if level == 2 else 1
                 aesthetic = edit.rows.get(AESTHETIC, {})
-                if (aesthetic.get('score') != aesthetic_score or aesthetic.get('state') != 'rated'
-                        or aesthetic.get('note') != reason):
+                if reason_only:
+                    if (aesthetic.get('score') == 0 and aesthetic['state'] == 'rated'
+                            and aesthetic.get('note') == payload['reason_for'] and aesthetic['note'] != reason):
+                        edit.write(AESTHETIC, rating(0, reason, edit.reviewer))
+                elif (aesthetic.get('score') != aesthetic_score or aesthetic.get('state') != 'rated'
+                      or aesthetic.get('note') != reason):
                     edit.write(AESTHETIC, rating(aesthetic_score, reason, edit.reviewer))
-                if likeness_score == 1 and payload.get('autofill') and not payload.get('recheck'):
+                if not reason_only and likeness_score == 1 and payload.get('autofill') and not payload.get('recheck'):
                     edit.autofill(self.items[edit.item].get('applicability') or {})
             decision_rows = {dim: public_rating(edit.rows.get(dim)) for dim in DECISIONS}
             result = self.edit_result(edit)
@@ -500,14 +551,28 @@ class Studio:
         pending = self.recheck_pending(conn=conn)
         return [dict(item, recheck=item['id'] in pending) for item in self.public_items()]
 
-    def project_payload(self):
+    def project_payload(self, *, batches=False):
         with closing(self.connect()) as conn:
             conn.execute('BEGIN')
+            if batches:
+                pending = self.recheck_pending(conn=conn)
+                items = [{key: item[key] for key in ('id', 'title', 'batch', 'role') if key in item}
+                         for item in self.items.values()]
+                for item in items:
+                    item['recheck'] = item['id'] in pending
+                ratings = {}
+                for row in conn.execute('''SELECT item,dimension,score,state FROM ratings
+                        WHERE dimension IN (?,?,?)''', DECISIONS):
+                    if row['item'] in self.items and row['item'] not in pending:
+                        ratings.setdefault(row['item'], {})[row['dimension']] = dict(score=row['score'], state=row['state'])
+                return dict(title=self.title, items=items, ratings=ratings)
             items = self.items_payload(conn=conn)
             ratings = self.rating_rows(conn=conn)
+            revisions = {item: self.reason_revision(conn, item) for item, rows in ratings.items()
+                         if rows.get(PREFERENCE, {}).get('score') == 2}
         auto = self.automatic()
         return dict(title=self.title, items=items, dimensions=DIMENSIONS, body=sorted(BODY), scale=SCALE,
-                    ratings=ratings, auto=auto, coverage=self.coverage(auto), progress=self.progress(ratings))
+                    ratings=ratings, reason_revisions=revisions, auto=auto, coverage=self.coverage(auto), progress=self.progress(ratings))
 
     def progress(self, ratings=None):
         if ratings is None:
@@ -544,7 +609,7 @@ class Studio:
             history = [dict(row) for row in conn.execute('SELECT * FROM changes ORDER BY id')]
         human = {item: rows for item, rows in all_human.items() if item in self.items}
         progress = self.progress(human)
-        automatic = self.automatic()
+        automatic = {item: evidence for item, evidence in self.automatic().items() if item in self.items}
         orphans = {item: len(rows) for item, rows in all_human.items() if item not in self.items}
         orphan_ratings = sum(orphans.values())
         orphan_changes = sum(1 for row in history if row['item'] not in self.items)
@@ -599,12 +664,19 @@ def likeness_label(score):
 THUMB = 480
 
 
+def checked_image(path, expected):
+    data = Path(path).read_bytes()
+    if not isinstance(expected, str) or sha256(data).hexdigest() != expected.lower():
+        raise ReviewConflict('样片文件已更换，请恢复导入时的图片，或将新图单独导入')
+    return data
+
+
 @lru_cache(maxsize=512)
-def thumb_jpeg(path, modified, size, cap):
+def thumb_jpeg(path, modified, size, cap, expected=None):
     """Decode once into a bounded JPEG preview. Returns None when Pillow is unavailable."""
     if Image is None:
         return None
-    with Image.open(path) as source:
+    with Image.open(BytesIO(checked_image(path, expected)) if expected else path) as source:
         source.draft('RGB', (cap, cap))
         image = source.convert('RGB')
         image.thumbnail((cap, cap))
@@ -614,6 +686,16 @@ def thumb_jpeg(path, modified, size, cap):
 
 
 def handler(studio, albums=None):
+    writes = {'/api/rating': studio.feedback, '/api/undo': studio.undo, '/api/autofill': studio.autofill,
+              '/api/aesthetic': studio.aesthetic, '/api/preference': studio.preference}
+    if albums:
+        writes.update({
+            '/api/albums/choose': albums.choose,
+            '/api/albums/scan': lambda data: albums.launch('scan', data.get('path'), library_id=data.get('library'),
+                                                          refresh=data.get('refresh') is True),
+            '/api/albums/export': lambda data: albums.launch('export', data['library']),
+        })
+
     class Handler(BaseHTTPRequestHandler):
         def send_json(self, data, code=200, download=False):
             payload = json.dumps(data, ensure_ascii=False).encode()
@@ -638,6 +720,15 @@ def handler(studio, albums=None):
                 self.end_headers()
                 shutil.copyfileobj(stream, self.wfile)
 
+        def send_image(self, data, content_type, cache):
+            self.send_response(200)
+            self.send_header('Content-Type', content_type)
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', cache)
+            self.end_headers()
+            self.wfile.write(data)
+
         def allowed(self):
             host = self.headers.get('Host', '')
             if host not in {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}:
@@ -651,8 +742,9 @@ def handler(studio, albums=None):
             parts = unquote(urlsplit(self.path).path).strip('/').split('/')
             try:
                 if parts == ['api', 'project']:
-                    self.send_json(dict(studio.project_payload(),
-                                        project_key=sha256(str(studio.project).encode()).hexdigest()[:20],
+                    batch_view = parse_qs(urlsplit(self.path).query).get('view') == ['batches']
+                    self.send_json(dict(studio.project_payload(batches=batch_view),
+                                        project_key=studio.project_key,
                                         albums_available=bool(albums and albums.roots)))
                 elif parts == ['api', 'export']:
                     self.send_json(studio.export(), download=True)
@@ -676,12 +768,7 @@ def handler(studio, albums=None):
                     crop = [int(value) for value in query['box'][0].split(',')] if 'box' in query else None
                     data = albums.preview(int(parts[1]), parts[2],
                                           requested_version=query.get('v', [None])[0], requested_box=crop)
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'image/jpeg')
-                    self.send_header('Content-Length', str(len(data)))
-                    self.send_header('Cache-Control', 'no-store')
-                    self.end_headers()
-                    self.wfile.write(data)
+                    self.send_image(data, 'image/jpeg', 'no-store')
                 elif parts == ['batches']:
                     self.file(WEB / 'batches' / 'index.html')
                 elif parts == ['batches', 'THIRD-PARTY.txt']:
@@ -694,18 +781,19 @@ def handler(studio, albums=None):
                     item = studio.items[parts[1]]
                     value = item['image'] if parts[2] == 'output' else item['references'][int(parts[2])]['image']
                     path = studio.asset(value)
+                    expected = item.get('image_sha256') if parts[2] == 'output' else None
+                    if expected is not None and not isinstance(expected, str):
+                        raise ReviewConflict('样片图像指纹无效，请核对导入记录')
                     if parts[0] == 'thumb':
                         stat = path.stat()
-                        data = thumb_jpeg(str(path), stat.st_mtime_ns, stat.st_size, THUMB)
+                        data = thumb_jpeg(str(path), file_version(stat), stat.st_size, THUMB, expected)
                         if data is not None:
-                            self.send_response(200)
-                            self.send_header('Content-Type', 'image/jpeg')
-                            self.send_header('Content-Length', str(len(data)))
-                            self.send_header('Cache-Control', 'private, max-age=300')
-                            self.end_headers()
-                            self.wfile.write(data)
+                            self.send_image(data, 'image/jpeg', 'private, max-age=300')
                             return
-                    self.file(path, cache='private, max-age=120')
+                    if expected:
+                        self.send_image(checked_image(path, expected), mimetypes.guess_type(path)[0], 'private, max-age=120')
+                    else:
+                        self.file(path, cache='private, max-age=120')
                 else:
                     target = {'': 'index.html', 'app.js': 'app.js', 'style.css': 'style.css', 'albums': 'albums.html',
                               'albums.js': 'albums.js', 'albums.css': 'albums.css', 'ui.js': 'ui.js', 'ui.css': 'ui.css',
@@ -716,6 +804,8 @@ def handler(studio, albums=None):
             except (BrokenPipeError, ConnectionResetError):
                 # Moving to another sample can cancel an in-flight browser request.
                 pass
+            except ReviewConflict as exc:
+                self.send_json({'error': str(exc)}, 409)
             except (KeyError, ValueError, IndexError, OSError):
                 if urlsplit(self.path).path.startswith('/api/'):
                     self.send_json({'error': '未知接口或参数'}, 404)
@@ -736,25 +826,23 @@ def handler(studio, albums=None):
                 body = json.loads(self.rfile.read(size))
                 if not isinstance(body, dict):
                     raise ValueError('Expected a JSON object')
-                if self.path == '/api/rating':
-                    self.send_json(studio.feedback(body))
-                elif self.path == '/api/undo':
-                    self.send_json(studio.undo(body))
-                elif self.path == '/api/autofill':
-                    self.send_json(studio.autofill(body))
-                elif self.path == '/api/aesthetic':
-                    self.send_json(studio.aesthetic(body))
-                elif self.path == '/api/preference':
-                    self.send_json(studio.preference(body))
-                elif albums and self.path == '/api/albums/scan':
-                    self.send_json(albums.launch('scan', body.get('path'), library_id=body.get('library'),
-                                               refresh=body.get('refresh') is True))
-                elif albums and self.path == '/api/albums/choose':
-                    self.send_json(albums.choose(body))
-                elif albums and self.path == '/api/albums/export':
-                    self.send_json(albums.launch('export', body['library']))
-                else:
+                action = writes.get(self.path)
+                if action is None:
                     self.send_json({'error': '未知接口'}, 404)
+                    return
+                # The header also binds immutable, previously saved request bodies to their project.
+                scopes = []
+                if 'project_key' in body:
+                    scopes.append(body['project_key'])
+                if 'X-Review-Project' in self.headers:
+                    scopes.extend(self.headers.get_all('X-Review-Project'))
+                if not scopes or any(key != studio.project_key for key in scopes):
+                    self.send_json({'error': '页面与当前项目不一致。请切回原项目后重试，或打开当前项目。',
+                                    'code': 'project_changed'}, 409)
+                    return
+                self.send_json(action(body))
+            except ReasonConflict as exc:
+                self.send_json({'error': str(exc), 'current': exc.result}, 409)
             except ReviewConflict as exc:
                 self.send_json({'error': str(exc)}, 409)
             except sqlite3.Error:

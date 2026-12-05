@@ -133,7 +133,18 @@ const params = new URLSearchParams(location.search);
 if (Object.hasOwn(stories, params.get('story'))) example.value = params.get('story');
 if (params.get('viewport') === 'phone') viewport.value = 'phone';
 theme.value = ['light', 'dark'].includes(params.get('theme')) ? params.get('theme') : StudioUI.theme();
-if (params.get('embed') === '1') document.body.dataset.embed = 'true';
+if (params.get('embed') === '1') {
+  document.body.dataset.embed = 'true';
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || !['http://127.0.0.1:6006', 'http://localhost:6006'].includes(event.origin)) return;
+    const appearance = event.data;
+    if (!['light', 'dark'].includes(appearance?.theme) || !['desktop', 'phone'].includes(appearance.viewport)) return;
+    theme.value = appearance.theme;
+    viewport.value = appearance.viewport;
+    applyAppearance();
+    applyViewport();
+  });
+}
 applyAppearance();
 applyViewport();
 play();

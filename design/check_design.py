@@ -234,8 +234,17 @@ def check_storybook(browser, base):
     expect(reason).to_be_visible(timeout=12000)
     reason.click()
     expect(desk.locator('#toast-text')).to_contain_text('显老')
+    body = desk.locator('body')
+    body.evaluate("node => node.dataset.visit = 'original'")
+    for theme, viewport in [('dark', 'phone'), ('light', 'desktop')]:
+        page.evaluate('''({storyId, updatedArgs}) => window.__STORYBOOK_ADDONS_CHANNEL__.emit(
+            'updateStoryArgs', {storyId, updatedArgs})''', {'storyId': story_id, 'updatedArgs': dict(theme=theme, viewport=viewport)})
+        expect(desk.locator('html')).to_have_attribute('data-color', theme)
+        expect(page.frame_locator('#storybook-root iframe').locator('#viewer')).to_have_attribute('data-width', viewport)
+        expect(body).to_have_attribute('data-visit', 'original')
+        expect(desk.locator('#toast-text')).to_contain_text('显老')
     page.close()
-    print('Storybook served 12 stories and submitted a reason through the embedded app.')
+    print('Storybook served 12 stories and preserved the live reason across theme and viewport changes.')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
